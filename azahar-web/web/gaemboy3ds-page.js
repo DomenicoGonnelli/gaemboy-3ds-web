@@ -91,6 +91,17 @@ function gb23SetPaused(value) {
 }
 const touchControls = bindTouchControls($('touch-controls'));
 const urlParams = new URLSearchParams(location.search);
+// Gaemboy hand-off: the host already copied the ROM into this library (same origin)
+// and opens ?launch=<key>&from=gaemboy; leaving the game goes back to the host.
+const gaemboyHost = urlParams.get('from') === 'gaemboy';
+const launchKey = urlParams.get('launch');
+const GAEMBOY_RETURN_PATH = '/games';
+if (gaemboyHost) {
+  const label = $('back-library').querySelector('.gb3-action-label');
+  if (label) label.textContent = 'Torna a Gaemboy';
+}
+// Skip the library flash while the hand-off game boots; shown again if the launch fails.
+if (launchKey) $('selection-view').hidden = true;
 // WebGL2 (GPU) everywhere, Safari included; ?sw forces the much slower software renderer.
 const useSw = urlParams.has('sw');
 const ctx = useSw ? canvas.getContext('2d') : null;
@@ -1021,7 +1032,13 @@ addEventListener('message', event => {
       !data.files.every(file => typeof File !== 'undefined' && file instanceof File)) return;
   void importFiles(data.files);
 });
-void restoreCacheCatalog();
+void restoreCacheCatalog().then(async () => {
+  if (!launchKey) return;
+  const result = await launchLibraryGame(launchKey);
+  if (result === 'started') return;
+  log(`[gaemboy] Avvio ${launchKey}: ${result}`);
+  $('selection-view').hidden = false;
+});
 
 // ---------------------------------------------------------------- UI
 async function startDemo(name) {
@@ -1275,15 +1292,17 @@ new MutationObserver(() => {
 
 $('back-library').onclick = async () => {
   if (cacheBusy && !confirm('La ROM è ancora in fase di salvataggio. Uscendo adesso la copia resterà incompleta e potrebbe essere necessario reimportarla. Continuare?')) return;
-  if (!confirm('Tornare alla selezione giochi? I progressi non salvati nel gioco o in uno stato andranno persi.')) return;
+  if (!confirm((gaemboyHost ? 'Tornare a Gaemboy?' : 'Tornare alla selezione giochi?') + ' I progressi non salvati nel gioco o in uno stato andranno persi.')) return;
   resetInput();
   if (storageAvailable) {
     const result = await performFeature('sync-saves');
     if (!result) return;
   }
+  if (gaemboyHost) { location.replace(GAEMBOY_RETURN_PATH); return; }
   // A fresh document is required to recreate the worker and its transferred canvas.
   const url = new URL(location.href);
   url.searchParams.delete('demo');
+  url.searchParams.delete('launch');
   location.replace(url.href);
 };
 
