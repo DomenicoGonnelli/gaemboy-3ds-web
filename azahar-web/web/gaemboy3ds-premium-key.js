@@ -1,3 +1,2 @@
-// Configure only the PUBLIC RSA JWK from the Gaemboy backend (never a private key).
-// Premium stays unavailable until this key is configured and the server signs grants.
-export const GAEMBOY_PREMIUM_PUBLIC_JWK = null;
+// PUBLIC RSA JWK of the Gaemboy backend (/api/n3ds/grant). Never put a private key here.
+export const GAEMBOY_PREMIUM_PUBLIC_JWK = Object.freeze({"kty":"RSA","n":"1k_natIJmmdYkzPcY7ZNRHcwJnkGDMsr39hoqwitYXvg-97ni7oI9zEo_WtYY0UUmZLV8XJDTwzcX5PHjCg2FqEXr4l1sMm18PRqiDAOYDLmJfjiq_xeyNfFboAIRyMmxRC9pkR9MhHdkKhfnneU3XXGFZQ0z7ix8yKR1NardAKiORIgyQoLS76fJiJ82mV5GHAPAIJ-eCtcYHgz4dOIRm__uoKQ98P7L0vpih5uaM4uJmaBNy8UhQ43Yj_jDDMbZntv3agwvDWqIimxdishv3TZa1PthsytGwGpEDPAlPkX02VK7g3J9WlZ8MpU9dM7zKwvBLeYoVOBTVN24NHUlw","e":"AQAB","alg":"RS256","use":"sig"});
