@@ -1,9 +1,9 @@
 // Hosts the Emscripten module in a dedicated worker so the user's game file can be mounted with
 // WORKERFS: the core reads it lazily (FileReaderSync on slices), nothing is copied into memory or
 // uploaded anywhere. Saves live in IDBFS (IndexedDB) and are flushed periodically.
-import createGaemboy3DS from './gaemboy3ds.js?v=26';
-import { createSaveArchive } from './gaemboy3ds-archive.js?v=26';
-const ASSET_VERSION = '26';
+import createGaemboy3DS from './gaemboy3ds.js?v=27';
+import { createSaveArchive } from './gaemboy3ds-archive.js?v=27';
+const ASSET_VERSION = '27';
 
 const SAVES = '/gaemboy/3ds/saves';
 // libctru homebrew only start NDSP if sdmc:/3ds/dspfirm.cdc exists; Azahar's HLE DSP ignores
@@ -23,6 +23,7 @@ let commandQueue = Promise.resolve();
 // Core logs are batched: a game spamming warnings must not flood the page's main thread.
 const LOG_MAX_PER_FLUSH = 200;
 let logBuffer = [];
+let gameCanvas = null; // the page's OffscreenCanvas (WebGL2 mode)
 let logDropped = 0;
 let logTotal = 0;
 const logLine = (line) => {
@@ -59,14 +60,34 @@ const GL_CATEGORY = {
   fbo: ['blitFramebuffer', 'framebufferTexture2D', 'framebufferRenderbuffer', 'bindFramebuffer',
     'invalidateFramebuffer', 'createFramebuffer', 'createTexture', 'deleteTexture', 'renderbufferStorage'],
 };
-const perf = { gl: {}, glCount: {}, file: 0, fileBytes: 0, fileCalls: 0, fileHits: 0, mirrorHits: 0, ticks: 0, tickMs: 0, tickMax: 0, long: [] };
+// Calls timed by default (?glperf=1): the rare, potentially slow ones (shader compile/link,
+// allocations, reads and syncs). Wrapping every call cost ~18% of the emulator thread (a JS wrapper
+// plus two clock reads per WebGL call, ~1000 calls per frame); ?glperf=2 still times them all.
+const GL_TIMED_BY_DEFAULT = new Set([
+  'compileShader', 'linkProgram', 'getProgramParameter', 'getShaderParameter', 'getProgramInfoLog',
+  'getShaderInfoLog', 'createProgram', 'createShader', 'shaderSource', 'deleteProgram', 'deleteShader',
+  'texImage2D', 'texStorage2D', 'texImage3D', 'compressedTexImage2D', 'generateMipmap',
+  'copyTexSubImage2D', 'blitFramebuffer', 'readPixels', 'getError', 'finish', 'flush', 'fenceSync',
+  'clientWaitSync', 'getSyncParameter', 'getBufferSubData', 'checkFramebufferStatus', 'getParameter',
+  'createTexture', 'deleteTexture', 'renderbufferStorage',
+]);
+// Frame gaps: time between the ends of consecutive ticks, i.e. between canvas commits. A gap over
+// HITCH_MS means at least one display refresh showed the same picture twice (a visible hitch).
+const FRAME_MS = 16.715;
+const HITCH_MS = 25;
+const GAP_BUCKETS = [25, 50, 100, 250, 1000];
+const perf = { gl: {}, glCount: {}, glByName: {}, glMsByName: {}, glCalls: 0, file: 0, fileBytes: 0, fileCalls: 0, fileHits: 0, mirrorHits: 0, ticks: 0, tickMs: 0, tickMax: 0,
+  gaps: [0, 0, 0, 0, 0], lostMs: 0, slow: [], long: [] };
 const resetPerf = () => {
-  perf.gl = {}; perf.glCount = {};
-  perf.file = perf.fileBytes = perf.fileCalls = perf.fileHits = perf.mirrorHits = perf.ticks = perf.tickMs = perf.tickMax = 0;
+  perf.gl = {}; perf.glCount = {}; perf.glByName = {}; perf.glMsByName = {};
+  perf.glCalls = perf.file = perf.fileBytes = perf.fileCalls = perf.fileHits = perf.mirrorHits = perf.ticks = perf.tickMs = perf.tickMax = 0;
+  perf.gaps = [0, 0, 0, 0, 0];
+  perf.lostMs = 0;
+  perf.slow = [];
   perf.long = [];
 };
 const noteLong = (name, dt) => { if (perf.long.length < 20) perf.long.push(`${name} ${dt.toFixed(0)}ms`); };
-function instrumentGL() {
+function instrumentGL(byName = false) {
   const P = self.WebGL2RenderingContext && WebGL2RenderingContext.prototype;
   if (!P) return;
   const cat = {};
@@ -74,12 +95,22 @@ function instrumentGL() {
   for (const name of Object.getOwnPropertyNames(P)) {
     const d = Object.getOwnPropertyDescriptor(P, name);
     if (!d || typeof d.value !== 'function' || name === 'constructor') continue;
+    if (!byName && !GL_TIMED_BY_DEFAULT.has(name)) continue;
     const fn = d.value;
     const c = cat[name] || 'other';
     P[name] = function (...args) {
       const t0 = performance.now();
       const r = fn.apply(this, args);
       const dt = performance.now() - t0;
+      perf.glCalls++;
+      if (byName) {
+        perf.glByName[name] = (perf.glByName[name] || 0) + 1;
+        if (name === 'texSubImage2D' || name === 'texImage2D') {
+          const key = `${name} ${args[4]}x${args[5]}`;
+          perf.glByName[key] = (perf.glByName[key] || 0) + 1;
+        }
+        perf.glMsByName[name] = (perf.glMsByName[name] || 0) + dt;
+      }
       perf.gl[c] = (perf.gl[c] || 0) + dt;
       if (c === 'shader' && (name === 'linkProgram' || name === 'compileShader')) {
         perf.glCount[name] = (perf.glCount[name] || 0) + 1;
@@ -262,25 +293,193 @@ function cacheWorkerfsReads(WORKERFS) {
     return end - position;
   };
 }
-// The frontend schedules each frame through self.__gb3ds_mc (MessageChannel); wrap its handler
-// once it exists to time whole ticks (emulation + GL submission + throttle wait).
-function instrumentTicks() {
-  const mc = self.__gb3ds_mc;
-  if (!mc || mc.__gbWrapped) return;
-  const handler = mc.port1.onmessage;
-  if (!handler) return;
-  mc.__gbWrapped = true;
-  mc.port1.onmessage = (e) => {
-    const t0 = performance.now();
-    handler(e);
-    const dt = performance.now() - t0;
-    perf.ticks++;
-    perf.tickMs += dt;
-    if (dt > perf.tickMax) perf.tickMax = dt;
-    if (performance.now() - lastPerfFlush >= 1000) flushPerf();
-  };
+// ---------------------------------------------------------------- frame loop
+// The C++ frontend hands the frame loop to this worker (self.__gb3ds_startLoop, called from main()),
+// which runs each emulated frame through gb3ds_run_frame() in one of two modes:
+// - vsync: a requestAnimationFrame callback per display refresh runs the frames that are due. When
+//   the refresh rate is within ~1 % of a multiple of the 3DS rate (60, 120, 180, 240 Hz...), the loop
+//   locks to it: one emulated frame every 1, 2, ... refreshes, i.e. 60.0 fps instead of 59.83 (+0.3 %,
+//   absorbed by the audio player). Every frame then stays on screen for the same time, so scrolling
+//   does not judder; other rates (75, 144 Hz...) follow 59.83 fps on the refresh grid.
+// - timer: deadline pacing at 59.83 fps, as before, when the worker has no requestAnimationFrame,
+//   while the page is hidden (no refreshes), with the frame limiter off, and when frames take too
+//   long to fit the refresh (waiting for the next refresh would then cost more speed than it
+//   smooths). Its waits sleep only as long as the OS timer is reliably on time and spin the rest:
+//   Windows wakes timed waits on its ~15.6 ms tick, which made frames randomly late by up to 15 ms.
+const loop = {
+  m: null,
+  mode: 'timer',
+  refresh: 0, // display refresh interval measured by the page (ms), 0 until known
+  period: FRAME_MS, // emulated frame period on the refresh grid
+  acc: 0,
+  seenRefresh: 0,
+  deadline: 0,
+  workAvg: 0, // smoothed gb3ds_run_frame() time
+  lastWork: 0,
+  slowCount: 0,
+  fastCount: 0,
+  hidden: false,
+  lastCommit: 0,
+  mc: null,
+  timerPending: false,
+  stopped: false, // set when the WebGL context is lost: frames can no longer be drawn
+  // Shared with the page: [canvas commits, mode (1 = vsync), refresh interval in µs, locked,
+  // page refresh counter (written by the page)]
+  stats: new Int32Array(new SharedArrayBuffer(32)),
+};
+const waitCell = new Int32Array(new SharedArrayBuffer(4));
+let timerLate = 1; // how late the OS wakes a timed wait (ms), learned from recent waits
+function waitUntil(deadline, precise) {
+  for (;;) {
+    const rem = deadline - performance.now();
+    if (rem <= 0) return;
+    if (!precise || rem > timerLate + 1) {
+      const ask = precise ? rem - timerLate : rem;
+      const t0 = performance.now();
+      Atomics.wait(waitCell, 0, 0, ask);
+      const late = performance.now() - t0 - ask;
+      timerLate = late > timerLate ? Math.min(20, late) : Math.max(0.5, timerLate * 0.99 + late * 0.01);
+      if (!precise) return;
+    } else {
+      while (performance.now() < deadline) { /* spin the last stretch */ }
+      return;
+    }
+  }
 }
-instrumentGL();
+const heap32 = () => new Int32Array(loop.m.wasmMemory.buffer);
+const throttled = () => heap32()[(loop.m._gb3ds_state() + 20) >> 2] !== 0;
+
+function runOneFrame() {
+  const t0 = performance.now();
+  const gl0 = { ...perf.gl };
+  const file0 = perf.file;
+  loop.m._gb3ds_run_frame();
+  const work = performance.now() - t0;
+  loop.lastWork = work;
+  loop.workAvg = loop.workAvg ? loop.workAvg * 0.9 + work * 0.1 : work;
+  perf.ticks++;
+  perf.tickMs += work;
+  if (work > perf.tickMax) perf.tickMax = work;
+  if (work > 2 * FRAME_MS) {
+    // Attribute long frames: WebGL time by category and game-file reads within this frame.
+    const parts = Object.entries(perf.gl).map(([k, v]) => [k, v - (gl0[k] || 0)]).filter(([, v]) => v >= 2)
+      .sort((a, b) => b[1] - a[1]).map(([k, v]) => `${k} ${v.toFixed(0)}`);
+    const file = perf.file - file0;
+    if (file >= 2) parts.push(`file ${file.toFixed(0)}`);
+    noteLong(`frame (${parts.join(', ') || 'emulazione'})`, work);
+  }
+}
+
+// Called at the end of each task that ran frames: the canvas is committed when the task returns.
+// gap = time since the previous commit; over HITCH_MS a refresh showed the same picture twice.
+function noteCommit(taskStart) {
+  const t1 = performance.now();
+  Atomics.add(loop.stats, 0, 1);
+  if (loop.lastCommit) {
+    const gap = t1 - loop.lastCommit;
+    for (let i = GAP_BUCKETS.length - 1; i >= 0; i--) {
+      if (gap > GAP_BUCKETS[i]) { perf.gaps[i]++; break; }
+    }
+    if (gap > HITCH_MS) {
+      perf.lostMs += gap - FRAME_MS;
+      if (perf.slow.length < 40) {
+        // gap = idle before this task + task (w = emulation of its last frame), mode.
+        perf.slow.push(`${gap.toFixed(0)}=${(taskStart - loop.lastCommit).toFixed(0)}+${(t1 - taskStart).toFixed(0)}` +
+          `(w${loop.lastWork.toFixed(0)}) ${loop.mode === 'vsync' ? 'v' : 't'}`);
+      }
+    }
+  }
+  loop.lastCommit = t1;
+  if (t1 - lastPerfFlush >= 1000) flushPerf();
+}
+
+function scheduleTimer() {
+  if (loop.timerPending) return;
+  loop.timerPending = true;
+  loop.mc.port2.postMessage(0);
+}
+// One handler for both modes: each MessageChannel message runs one task of the active mode, and
+// every task ends by queueing the next one, so the worker never sits idle between frames.
+function tick() {
+  loop.timerPending = false;
+  if (loop.stopped) return;
+  if (loop.mode === 'vsync') vsyncTick();
+  else timerTick();
+  scheduleTimer();
+}
+function timerTick() {
+  const start = performance.now();
+  runOneFrame();
+  if (throttled()) {
+    loop.deadline += FRAME_MS;
+    const now = performance.now();
+    // Keep the deadline when a frame runs a little late so the next ones catch up; resync only
+    // after falling far behind (load spikes, background tab) to avoid a fast-forward burst.
+    if (now - loop.deadline > 6 * FRAME_MS) loop.deadline = now;
+    else if (loop.deadline > now) waitUntil(loop.deadline, !loop.hidden);
+  } else {
+    loop.deadline = performance.now();
+  }
+  noteCommit(start);
+  // Switch to vsync once frames comfortably fit the refresh for half a second.
+  loop.fastCount = canVsync() && loop.workAvg < 0.65 * loop.period ? loop.fastCount + 1 : 0;
+  if (loop.fastCount >= 30) {
+    loop.mode = 'vsync';
+    loop.slowCount = 0;
+    loop.acc = loop.period;
+    loop.seenRefresh = Atomics.load(loop.stats, 4);
+    Atomics.store(loop.stats, 1, 1);
+  }
+}
+const canVsync = () => loop.refresh > 0 && !loop.hidden && throttled();
+function toTimer() {
+  if (loop.mode === 'timer') return;
+  loop.mode = 'timer';
+  loop.deadline = performance.now();
+  loop.slowCount = loop.fastCount = 0;
+  Atomics.store(loop.stats, 1, 0);
+}
+// Waits for the page's next display refresh (stats[4], bumped and notified by the page's
+// requestAnimationFrame; a notify wakes at once, unlike a timed wait), then runs the frames due.
+function vsyncTick() {
+  if (!canVsync()) return toTimer();
+  const seen = loop.seenRefresh;
+  if (Atomics.load(loop.stats, 4) === seen) Atomics.wait(loop.stats, 4, seen, 100);
+  const now = Atomics.load(loop.stats, 4);
+  if (now === seen) return toTimer(); // no refreshes: page hidden or busy
+  loop.seenRefresh = now;
+  loop.acc += Math.min(now - seen, 4) * loop.refresh;
+  const start = performance.now();
+  let n = 0;
+  while (loop.acc >= loop.period - loop.refresh / 2 && n < 2) {
+    runOneFrame();
+    loop.acc -= loop.period;
+    n++;
+  }
+  if (loop.acc > 2 * loop.period) loop.acc = loop.period; // far behind: drop the backlog
+  if (n) noteCommit(start);
+  loop.slowCount = loop.workAvg > 0.85 * loop.period ? loop.slowCount + 1 : 0;
+  if (loop.slowCount >= 20) toTimer();
+}
+
+function updateRefresh(refresh) {
+  const k = Math.max(1, Math.round(FRAME_MS / refresh));
+  const locked = Math.abs(k * refresh - FRAME_MS) / FRAME_MS < 0.012;
+  loop.refresh = refresh;
+  loop.period = locked ? k * refresh : FRAME_MS;
+  Atomics.store(loop.stats, 2, Math.round(refresh * 1000));
+  Atomics.store(loop.stats, 3, locked ? 1 : 0);
+}
+
+self.__gb3ds_startLoop = (m) => {
+  if (typeof m._gb3ds_run_frame !== 'function' || !m.wasmMemory) return false;
+  loop.m = m;
+  loop.mc = new MessageChannel();
+  loop.mc.port1.onmessage = tick;
+  loop.deadline = performance.now();
+  scheduleTimer();
+  return true;
+};
 instrumentFileReads();
 let lastPerfFlush = performance.now();
 function flushPerf() {
@@ -291,6 +490,12 @@ function flushPerf() {
     ticks: perf.ticks,
     tickMs: Math.round(perf.tickMs),
     tickMax: Math.round(perf.tickMax),
+    gaps: perf.gaps,
+    lostMs: Math.round(perf.lostMs),
+    glCalls: perf.glCalls,
+    glByName: perf.glByName,
+    glMsByName: perf.glMsByName,
+    slow: perf.slow,
     gl,
     compiles: perf.glCount,
     fileMs: Math.round(perf.file),
@@ -300,13 +505,13 @@ function flushPerf() {
     mirrorHits: perf.mirrorHits,
     romCopy: romMirror ? Math.floor((100 * Atomics.load(romMirror.ctl, 1)) / romMirror.total) : null,
     long: perf.long,
+    loop: loop.m ? `${loop.mode}${loop.refresh ? ` ${(1000 / loop.refresh).toFixed(1)} Hz` : ''}${loop.period !== FRAME_MS ? ' lock' : ''}` : '',
   });
   resetPerf();
 }
 // Safari can starve worker timers while the frame loop saturates the MessageChannel, so the
-// tick wrapper also flushes; the interval covers idle periods and installs the tick wrapper.
+// frame loop also flushes; the interval covers idle periods.
 setInterval(() => {
-  instrumentTicks();
   if (performance.now() - lastPerfFlush >= 1000) flushPerf();
 }, 1000);
 
@@ -563,6 +768,20 @@ self.onmessage = async ({ data }) => {
     syncSaves('richiesta').catch((err) => logLine(`[gaemboy] sincronizzazione fallita: ${err}`));
     return;
   }
+  if (data.type === 'debug-lose-context') {
+    // Tests only (window.__gb3ds.loseContext()): simulates a GPU reset.
+    // getContext with the same type returns the core's existing context.
+    gameCanvas?.getContext('webgl2')?.getExtension('WEBGL_lose_context')?.loseContext();
+    return;
+  }
+  if (data.type === 'visibility') {
+    loop.hidden = !!data.hidden;
+    return;
+  }
+  if (data.type === 'refresh') {
+    if (data.ms > 2 && data.ms < 50) updateRefresh(data.ms);
+    return;
+  }
   if (data.type === 'microphone-buffer') {
     self.__gb3dsMic = data.buffer ? {
       control: new Int32Array(data.buffer, 0, 3),
@@ -588,6 +807,20 @@ self.onmessage = async ({ data }) => {
   if (data.type !== 'boot' || mod) return;
   const file = data.file;
   const romName = file.name.replace(/[^\w.\- ]/g, '_');
+  // WebGL timing for the stats panel and freeze reports; ?glperf=0 turns it off.
+  // ?glperf=2 also counts calls by name (window.__gb3ds.hitch.glByName on the page).
+  if (data.glPerf) instrumentGL(data.glPerf === 2);
+  // A lost WebGL context (GPU driver reset or browser GPU process crash) leaves a black screen
+  // while every GL call silently does nothing: tell the page so it can say so.
+  gameCanvas = data.canvas || null;
+  data.canvas?.addEventListener?.('webglcontextlost', (e) => {
+    logLine('[video] contesto WebGL perso (driver della GPU o processo GPU del browser riavviato)');
+    // Without a context the core cannot run (it stops and reports an error every frame): stop the
+    // frame loop and store the game's own saves now, so a reload continues from them.
+    loop.stopped = true;
+    syncSaves('contesto WebGL perso').catch((err) => logLine(`[gaemboy] sincronizzazione fallita: ${err}`));
+    post('context-lost');
+  });
   try {
     gameKey = await fingerprint(file);
     try {
@@ -599,16 +832,20 @@ self.onmessage = async ({ data }) => {
       canvas: data.canvas || undefined,
       locateFile: (path, prefix) =>
         path.endsWith('.wasm') ? `${prefix}${path}?v=${ASSET_VERSION}` : `${prefix}${path}`,
-      arguments: [`/rom/${romName}`, ...(data.extraArgs || [])],
+      // Each game keeps its own list of seen shader programs (warmed up at the next start).
+      arguments: [`/rom/${romName}`, `--shader-cache-id=${gameKey.slice(0, 16)}`, ...(data.extraArgs || [])],
       print: logLine,
       printErr: logLine,
       preRun: [(m) => {
         const { FS } = m;
+        // Emscripten >= 6.0.13 removed FS.filesystems: the build exports WORKERFS/IDBFS on the module.
+        const WORKERFS = m.WORKERFS ?? FS.filesystems?.WORKERFS;
+        const IDBFS = m.IDBFS ?? FS.filesystems?.IDBFS;
         FS.mkdir('/rom');
-        FS.mount(FS.filesystems.WORKERFS, { blobs: [{ name: romName, data: file }] }, '/rom');
-        cacheWorkerfsReads(FS.filesystems.WORKERFS);
+        FS.mount(WORKERFS, { blobs: [{ name: romName, data: file }] }, '/rom');
+        cacheWorkerfsReads(WORKERFS);
         ensurePath(FS, SAVES);
-        FS.mount(FS.filesystems.IDBFS, {}, SAVES);
+        FS.mount(IDBFS, {}, SAVES);
         m.addRunDependency('gb3ds-idbfs');
         FS.syncfs(true, (err) => {
           if (err) {
@@ -635,6 +872,7 @@ self.onmessage = async ({ data }) => {
       storageError,
       romName,
       romSize: file.size,
+      loopStats: loop.stats,
     });
     if (!storageError && Atomics.load(new Int32Array(mod.wasmMemory.buffer), mod._gb3ds_state() >> 2) === 2) {
       try {

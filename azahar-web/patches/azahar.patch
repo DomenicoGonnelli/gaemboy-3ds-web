@@ -1,27 +1,5 @@
-diff --git a/src/audio_core/libretro_input.cpp b/src/audio_core/libretro_input.cpp
-index 77a0aeb..7b48706 100644
---- a/src/audio_core/libretro_input.cpp
-+++ b/src/audio_core/libretro_input.cpp
-@@ -64 +64,5 @@ struct LibRetroInput::Impl {
-+#ifdef __EMSCRIPTEN__
-+        // The web frontend reads without blocking and must drain a full frame of 48 kHz audio.
-+        read_buffer.resize(4096);
-+#else
-         // Keep this small enough that RetroArch's microphone_driver_read can
-@@ -72,2 +76,3 @@ struct LibRetroInput::Impl {
-         read_buffer.resize(128);
-+#endif
-     }
-@@ -178,3 +183,7 @@ void LibRetroInput::StartSampling(const InputParameters& params) {
-     // read can hang because the CoreAudio callback hasn't fired yet.
-+#ifdef __EMSCRIPTEN__
-+    impl->warmup_frames = 0;
-+#else
-     impl->warmup_frames = 10;
-+#endif
-     LOG_INFO(Audio, "LibRetro microphone sampling started at {} Hz, {} bit", params.sample_rate,
 diff --git a/CMakeLists.txt b/CMakeLists.txt
-index e99de6a..dccab90 100644
+index e99de6a81..dccab9063 100644
 --- a/CMakeLists.txt
 +++ b/CMakeLists.txt
 @@ -147,7 +147,7 @@ CMAKE_DEPENDENT_OPTION(ENABLE_LIBUSB "Enable libusb for GameCube Adapter support
@@ -54,7 +32,7 @@ index e99de6a..dccab90 100644
  endif()
  
 diff --git a/externals/CMakeLists.txt b/externals/CMakeLists.txt
-index cfb63c3..bb2d6f6 100644
+index cfb63c3d4..bb2d6f621 100644
 --- a/externals/CMakeLists.txt
 +++ b/externals/CMakeLists.txt
 @@ -540,3 +540,10 @@ if(NOT USE_SYSTEM_XXHASH)
@@ -68,14 +46,43 @@ index cfb63c3..bb2d6f6 100644
 +    target_include_directories(robin_map INTERFACE ./robin-map/include)
 +    add_library(tsl::robin_map ALIAS robin_map)
 +endif()
-diff --git a/externals/libressl b/externals/libressl
---- a/externals/libressl
-+++ b/externals/libressl
-@@ -1 +1 @@
--Subproject commit 88b8e41b71099fabc57813bc06d8bc1aba050a19
-+Subproject commit 88b8e41b71099fabc57813bc06d8bc1aba050a19-dirty
+diff --git a/src/audio_core/libretro_input.cpp b/src/audio_core/libretro_input.cpp
+index 77a0aeb62..7b487069d 100644
+--- a/src/audio_core/libretro_input.cpp
++++ b/src/audio_core/libretro_input.cpp
+@@ -61,6 +61,10 @@ struct LibRetroInput::Impl {
+             LOG_WARNING(Audio, "LibRetro microphone interface not available");
+         }
+ 
++#ifdef __EMSCRIPTEN__
++        // The web frontend reads without blocking and must drain a full frame of 48 kHz audio.
++        read_buffer.resize(4096);
++#else
+         // Keep this small enough that RetroArch's microphone_driver_read can
+         // fill its outgoing FIFO in a single flush iteration. The CoreAudio
+         // driver's internal FIFO is ~480 samples (10ms at 48kHz). If we
+@@ -70,6 +74,7 @@ struct LibRetroInput::Impl {
+         // see the new data. 128 samples is conservative enough to succeed
+         // in one pass.
+         read_buffer.resize(128);
++#endif
+     }
+ 
+     ~Impl() {
+@@ -176,7 +181,11 @@ void LibRetroInput::StartSampling(const InputParameters& params) {
+     // Give the audio hardware a few frames to start delivering data before
+     // we attempt a (blocking) read_mic call. Without this, the very first
+     // read can hang because the CoreAudio callback hasn't fired yet.
++#ifdef __EMSCRIPTEN__
++    impl->warmup_frames = 0;
++#else
+     impl->warmup_frames = 10;
++#endif
+     LOG_INFO(Audio, "LibRetro microphone sampling started at {} Hz, {} bit", params.sample_rate,
+              params.sample_size);
+ }
 diff --git a/src/citra_libretro/CMakeLists.txt b/src/citra_libretro/CMakeLists.txt
-index e28f994..4afb381 100644
+index e28f9941b..4afb38170 100644
 --- a/src/citra_libretro/CMakeLists.txt
 +++ b/src/citra_libretro/CMakeLists.txt
 @@ -99,3 +99,22 @@ else()
@@ -102,7 +109,7 @@ index e28f994..4afb381 100644
 +    target_link_options(gaemboy3ds PRIVATE ${_gaemboy3ds_link_flags})
 +endif()
 diff --git a/src/citra_libretro/emu_window/libretro_window.cpp b/src/citra_libretro/emu_window/libretro_window.cpp
-index 307e14a..f6bdb74 100644
+index 307e14af6..f6bdb7401 100644
 --- a/src/citra_libretro/emu_window/libretro_window.cpp
 +++ b/src/citra_libretro/emu_window/libretro_window.cpp
 @@ -47,7 +47,9 @@ void ResetGLState() {
@@ -145,7 +152,7 @@ index 307e14a..f6bdb74 100644
                  }
              }
 diff --git a/src/common/expected.h b/src/common/expected.h
-index 485cf54..b0d8d99 100644
+index 485cf5458..b0d8d99b3 100644
 --- a/src/common/expected.h
 +++ b/src/common/expected.h
 @@ -73,7 +73,7 @@ struct expected_storage_base {
@@ -167,7 +174,7 @@ index 485cf54..b0d8d99 100644
      template <typename U, typename... Args,
                std::enable_if_t<std::is_constructible_v<T, std::initializer_list<U>&, Args&&...>>* =
 diff --git a/src/common/tar_file.cpp b/src/common/tar_file.cpp
-index 09db65d..41c9347 100644
+index 09db65d58..41c934715 100644
 --- a/src/common/tar_file.cpp
 +++ b/src/common/tar_file.cpp
 @@ -112,7 +112,9 @@ struct TarArchiveImpl {
@@ -182,7 +189,7 @@ index 09db65d..41c9347 100644
  
              if (mtar_next(&tar) != MTAR_ESUCCESS) {
 diff --git a/src/common/thread.cpp b/src/common/thread.cpp
-index cad2108..8bcd745 100644
+index cad2108c3..8bcd745f3 100644
 --- a/src/common/thread.cpp
 +++ b/src/common/thread.cpp
 @@ -98,6 +98,8 @@ void SetCurrentThreadName(const char* name) {
@@ -194,8 +201,20 @@ index cad2108..8bcd745 100644
  #elif defined(__linux__)
      // Linux limits thread names to 15 characters and will outright reject any
      // attempt to set a longer name with ERANGE.
+diff --git a/src/common/web_util.cpp b/src/common/web_util.cpp
+index a2bbc01dc..aed9a03be 100644
+--- a/src/common/web_util.cpp
++++ b/src/common/web_util.cpp
+@@ -2,6 +2,7 @@
+ // Licensed under GPLv2 or any later version
+ // Refer to the misc/licenses/gplv2.txt file included.
+ 
++#include <cstdlib>
+ #include "web_util.h"
+ 
+ namespace Common {
 diff --git a/src/core/CMakeLists.txt b/src/core/CMakeLists.txt
-index 814863e..d2c1caa 100644
+index 814863e52..d2c1caaa8 100644
 --- a/src/core/CMakeLists.txt
 +++ b/src/core/CMakeLists.txt
 @@ -577,6 +577,13 @@ if (NOT MSVC)
@@ -213,10 +232,54 @@ index 814863e..d2c1caa 100644
  
  if (CITRA_USE_PRECOMPILED_HEADERS)
 diff --git a/src/core/arm/fastinterp/fastinterp.cpp b/src/core/arm/fastinterp/fastinterp.cpp
-index cd24691..ac6080f 100644
+index cd24691b6..fe9333b74 100644
 --- a/src/core/arm/fastinterp/fastinterp.cpp
 +++ b/src/core/arm/fastinterp/fastinterp.cpp
-@@ -94,6 +94,7 @@ void ARM_FastInterp::Run() {
+@@ -64,8 +64,43 @@ void ARM_FastInterp::LogUnhandledInstruction(u32 pc) {
+               pc, raw, state_.thumb_mode, GetCPSR());
+ }
+ 
++#if defined(GB3DS_OPSTATS)
++// Measurement build only (-DGB3DS_OPSTATS): dynamic count of executed instructions per opcode,
++// printed every 10 s as "[opstats] total N: op=count ..." (top 60).
++#include <algorithm>
++#include <cstdio>
++#include <vector>
++#include <emscripten.h>
++static u64 web_opstats[512];
++static double web_opstats_last = 0;
++static void WebOpstatsMaybePrint() {
++    const double now = emscripten_get_now();
++    if (now - web_opstats_last < 10000) {
++        return;
++    }
++    web_opstats_last = now;
++    std::vector<std::pair<u64, u32>> v;
++    u64 total = 0;
++    for (u32 i = 0; i < 512; i++) {
++        total += web_opstats[i];
++        if (web_opstats[i]) v.push_back({web_opstats[i], i});
++    }
++    std::sort(v.rbegin(), v.rend());
++    std::string line = fmt::format("[opstats] total {}:", total);
++    for (size_t i = 0; i < v.size() && i < 60; i++) line += fmt::format(" {}={}", v[i].second, v[i].first);
++    std::printf("%s\n", line.c_str());
++    std::memset(web_opstats, 0, sizeof(web_opstats));
++}
++#define WEB_OPSTAT(op) (web_opstats[static_cast<size_t>(op)]++)
++#else
++#define WEB_OPSTAT(op) ((void)0)
++#endif
++
+ void ARM_FastInterp::Run() {
+     halted_ = false;
++#if defined(GB3DS_OPSTATS)
++    WebOpstatsMaybePrint();
++#endif
+ 
+     // Run until the timer slice is exhausted, flushing ticks to the timer per block so the
+     // downcount stays live. This mirrors Dynarmic (which flushes incrementally via its
+@@ -94,6 +129,7 @@ void ARM_FastInterp::Run() {
          }
          if (!cache_hit) {
              DecodeBlockInto(block, pc);
@@ -224,7 +287,7 @@ index cd24691..ac6080f 100644
          }
  
          u64 executed = ExecuteBlock(block);
-@@ -159,6 +160,7 @@ void ARM_FastInterp::Step() {
+@@ -159,6 +195,7 @@ void ARM_FastInterp::Step() {
          term.cond = 0xE;
          block->inst_count = slot + 1;
          block->end_pc = pc + 4;
@@ -232,8 +295,16 @@ index cd24691..ac6080f 100644
      }
  
      u64 executed = ExecuteBlock(block);
+@@ -558,6 +595,7 @@ u64 ARM_FastInterp::ExecuteBlock(BasicBlock* block) {
+ #define DISPATCH()                                                                                 \
+     do {                                                                                           \
+         ++inst;                                                                                    \
++        WEB_OPSTAT(inst->opcode);                                                                  \
+         goto* dispatch_table[static_cast<size_t>(inst->opcode)];                                   \
+     } while (0)
+ 
 diff --git a/src/core/arm/fastinterp/fastinterp_cache.h b/src/core/arm/fastinterp/fastinterp_cache.h
-index de26f90..ec8878c 100644
+index de26f9056..ec8878c40 100644
 --- a/src/core/arm/fastinterp/fastinterp_cache.h
 +++ b/src/core/arm/fastinterp/fastinterp_cache.h
 @@ -44,6 +44,17 @@ public:
@@ -304,8 +375,64 @@ index de26f90..ec8878c 100644
  };
  
  } // namespace Core::FastInterp
+diff --git a/src/video_core/gpu.cpp b/src/video_core/gpu.cpp
+index f415ceceb..a9b997d40 100644
+--- a/src/video_core/gpu.cpp
++++ b/src/video_core/gpu.cpp
+@@ -12,6 +12,7 @@
+ #include "core/loader/loader.h"
+ #include "video_core/debug_utils/debug_utils.h"
+ #include "video_core/gpu.h"
++#include "video_core/web_timing.h"
+ #include "video_core/gpu_debugger.h"
+ #include "video_core/gpu_impl.h"
+ #include "video_core/pica/pica_core.h"
+@@ -491,6 +492,7 @@ void GPU::SubmitCmdList(u32 index) {
+ }
+ 
+ void GPU::MemoryFill(u32 index, u32 intr_index) {
++    WEB_TIMING_SCOPE(GpuTransfers);
+     // Check if a memory fill was triggered.
+     auto& config = impl->pica.regs.memory_fill_config[index];
+     if (!config.trigger) {
+@@ -524,6 +526,7 @@ void GPU::MemoryFill(u32 index, u32 intr_index) {
+ }
+ 
+ void GPU::MemoryTransfer() {
++    WEB_TIMING_SCOPE(GpuTransfers);
+     // Check if a transfer was triggered.
+     auto& config = impl->pica.regs.display_transfer_config;
+     if (!config.trigger.Value()) {
+diff --git a/src/video_core/pica/pica_core.cpp b/src/video_core/pica/pica_core.cpp
+index 6e50e1178..9c1ab4362 100644
+--- a/src/video_core/pica/pica_core.cpp
++++ b/src/video_core/pica/pica_core.cpp
+@@ -11,6 +11,15 @@
+ #include "core/memory.h"
+ #include "video_core/debug_utils/debug_utils.h"
+ #include "video_core/pica/pica_core.h"
++#include "video_core/web_timing.h"
++
++#ifdef __EMSCRIPTEN__
++namespace VideoCore::WebTiming {
++double ms[Count] = {};
++int depth[Count] = {};
++bool per_draw = false;
++} // namespace VideoCore::WebTiming
++#endif
+ #include "video_core/pica/vertex_loader.h"
+ #include "video_core/rasterizer_interface.h"
+ #include "video_core/shader/shader.h"
+@@ -255,6 +264,7 @@ static constexpr std::array<u32, 16> ExpandBitsToBytes = {
+  * that would make debugging more complicated.
+  */
+ void PicaCore::ProcessCmdList(PAddr list, u32 size, bool ignore_list) [[hot]] {
++    WEB_TIMING_SCOPE(GpuCommands);
+     if (ignore_list) {
+         signal_interrupt(Service::GSP::InterruptId::P3D, delay_generator.CalculateAndResetDelay());
+         return;
 diff --git a/src/video_core/rasterizer_cache/rasterizer_cache.h b/src/video_core/rasterizer_cache/rasterizer_cache.h
-index 7313f0d..d8feb45 100644
+index 7313f0d48..d8feb45df 100644
 --- a/src/video_core/rasterizer_cache/rasterizer_cache.h
 +++ b/src/video_core/rasterizer_cache/rasterizer_cache.h
 @@ -137,7 +137,15 @@ void RasterizerCache<T>::RunGarbageCollector() {
@@ -325,7 +452,7 @@ index 7313f0d..d8feb45 100644
              it++;
              continue;
 diff --git a/src/video_core/renderer_opengl/gl_blit_helper.cpp b/src/video_core/renderer_opengl/gl_blit_helper.cpp
-index 6f3de4e..132f6f3 100644
+index 6f3de4eca..132f6f3ab 100644
 --- a/src/video_core/renderer_opengl/gl_blit_helper.cpp
 +++ b/src/video_core/renderer_opengl/gl_blit_helper.cpp
 @@ -49,8 +49,17 @@ OGLProgram CreateProgram(std::string_view frag, std::string_view debug_name) {
@@ -468,7 +595,7 @@ index 6f3de4e..132f6f3 100644
  
  void BlitHelper::Draw(OGLProgram& program, GLuint dst_tex, GLuint dst_fbo, u32 dst_level,
 diff --git a/src/video_core/renderer_opengl/gl_driver.cpp b/src/video_core/renderer_opengl/gl_driver.cpp
-index 0c02521..22d6cf4 100644
+index 0c02521d6..22d6cf423 100644
 --- a/src/video_core/renderer_opengl/gl_driver.cpp
 +++ b/src/video_core/renderer_opengl/gl_driver.cpp
 @@ -169,7 +169,12 @@ void Driver::CheckExtensionSupport() {
@@ -498,10 +625,118 @@ index 0c02521..22d6cf4 100644
  
  void Driver::FindBugs() {
 diff --git a/src/video_core/renderer_opengl/gl_rasterizer.cpp b/src/video_core/renderer_opengl/gl_rasterizer.cpp
-index 4cc7777..dbd4481 100644
+index 4cc7777f3..5b685725c 100644
 --- a/src/video_core/renderer_opengl/gl_rasterizer.cpp
 +++ b/src/video_core/renderer_opengl/gl_rasterizer.cpp
-@@ -30,9 +30,18 @@ using VideoCore::SurfaceType;
+@@ -2,6 +2,8 @@
+ // Licensed under GPLv3 or any later version
+ // Refer to the LICENSE.txt file included.
+ 
++#include <chrono>
++#include <vector>
+ #include "common/alignment.h"
+ #include "common/assert.h"
+ #include "common/literals.h"
+@@ -11,6 +13,98 @@
+ #include "core/loader/loader.h"
+ #include "video_core/pica/pica_core.h"
+ #include "video_core/renderer_opengl/gl_rasterizer.h"
++#include "video_core/renderer_opengl/gl_shader_util.h"
++#include "video_core/web_timing.h"
++
++#ifdef __EMSCRIPTEN__
++namespace OpenGL {
++// 2: expand indexed draws and fans into plain triangle draws; 1: 16-bit indices and triangle
++// lists; 0: as the game sends them (see AccelerateDrawBatchInternal). Set with --idx16=N.
++int g_web_index16 = 2;
++// Draws whose vertex layout has a stride or attribute offset that is not a multiple of 4 bytes
++// (Metal requires 4-byte alignment, so ANGLE converts those vertex buffers on every draw).
++static bool web_draw_unaligned = false;
++// Expanded draws (g_web_index16 == 2): SetupVertexArray copies the vertices in this order, all
++// attribute streams interleaved with this stride, so the draw needs no index buffer at all.
++static const u32* web_gather = nullptr;
++static u32 web_gather_count = 0;
++static u32 web_stride = 0;
++
++// Copies `count` vertices of WORDS 32-bit words each, in gather order, to an interleaved buffer.
++// A fixed size lets the compiler emit plain loads and stores instead of a memcpy call per vertex.
++template <u32 WORDS>
++static void WebGatherWords(u8* dst, const u8* src, const u32* gather, u32 count, u32 stride) {
++    for (u32 k = 0; k < count; k++, dst += stride) {
++        const u8* s = src + gather[k] * (WORDS * 4);
++        for (u32 w = 0; w < WORDS; w++) {
++            u32 v;
++            std::memcpy(&v, s + w * 4, 4);
++            std::memcpy(dst + w * 4, &v, 4);
++        }
++    }
++}
++
++static void WebGather(u8* dst, const u8* src, const u32* gather, u32 count, u32 stride, u32 bc) {
++    switch (bc) {
++    case 4: return WebGatherWords<1>(dst, src, gather, count, stride);
++    case 8: return WebGatherWords<2>(dst, src, gather, count, stride);
++    case 12: return WebGatherWords<3>(dst, src, gather, count, stride);
++    case 16: return WebGatherWords<4>(dst, src, gather, count, stride);
++    case 20: return WebGatherWords<5>(dst, src, gather, count, stride);
++    case 24: return WebGatherWords<6>(dst, src, gather, count, stride);
++    case 28: return WebGatherWords<7>(dst, src, gather, count, stride);
++    case 32: return WebGatherWords<8>(dst, src, gather, count, stride);
++    case 36: return WebGatherWords<9>(dst, src, gather, count, stride);
++    case 40: return WebGatherWords<10>(dst, src, gather, count, stride);
++    case 44: return WebGatherWords<11>(dst, src, gather, count, stride);
++    case 48: return WebGatherWords<12>(dst, src, gather, count, stride);
++    default:
++        for (u32 k = 0; k < count; k++, dst += stride) {
++            std::memcpy(dst, src + gather[k] * bc, bc);
++        }
++    }
++}
++// Last LUT contents uploaded to the LUT texture (SyncAndUploadLUTsLF), to skip identical rewrites.
++static std::array<std::array<Common::Vec2f, 256>, Pica::LightingRegs::NumLightingSampler> web_lut_last;
++static std::array<bool, Pica::LightingRegs::NumLightingSampler> web_lut_valid{};
++static std::array<Common::Vec2f, 128> web_fog_last;
++static bool web_fog_valid = false;
++static u32 web_lut_uploaded = 0, web_lut_skipped = 0;
++// Lighting/fog LUT uploads (--lut=N). 0: rows of one texture, as upstream's texel buffer; 1: only the
++// first upload (diagnostic, wrong lighting); 2: every update fills a texture from a pool, so the
++// GPU never has to update a texture that draws of the current frame still read (on Metal that
++// splits the render pass, very costly on tile-based GPUs).
++int g_web_lut_mode = 0;
++static std::vector<GLuint> web_lf_pool;
++static u32 web_lf_next = 0;
++static bool web_lf_uploaded_once = false;
++constexpr GLsizei web_lf_rows = 7; // 24 lighting LUTs x 256 + fog 128 = 6272 texels
++
++// Creates the LUT texture pool at startup (a burst of texture creations mid-game froze the iPad for
++// ~0.5 s: each texParameteri costs ~1 ms there). One sampler bound to the LUT unit gives every pool
++// texture nearest filtering (RG32F is not filterable, so the default LINEAR would leave the
++// textures incomplete), instead of four texParameteri calls per texture.
++static void WebCreateLutPool() {
++    if (!web_lf_pool.empty()) {
++        return;
++    }
++    web_lf_pool.resize(128);
++    glGenTextures(static_cast<GLsizei>(web_lf_pool.size()), web_lf_pool.data());
++    glActiveTexture(TextureUnits::TextureBufferLUT_LF.Enum());
++    for (const GLuint tex : web_lf_pool) {
++        glBindTexture(GL_TEXTURE_2D, tex);
++        glTexStorage2D(GL_TEXTURE_2D, 1, GL_RG32F, 1024, web_lf_rows);
++    }
++    GLuint sampler = 0;
++    glGenSamplers(1, &sampler);
++    glSamplerParameteri(sampler, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
++    glSamplerParameteri(sampler, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
++    glSamplerParameteri(sampler, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
++    glSamplerParameteri(sampler, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
++    glBindSampler(TextureUnits::TextureBufferLUT_LF.id, sampler);
++}
++} // namespace OpenGL
++#endif
+ #include "video_core/renderer_opengl/pica_to_gl.h"
+ #include "video_core/renderer_opengl/renderer_opengl.h"
+ #include "video_core/shader/generator/shader_gen.h"
+@@ -30,9 +124,18 @@ using VideoCore::SurfaceType;
  using namespace Common::Literals;
  using namespace Pica::Shader::Generator;
  
@@ -520,7 +755,7 @@ index 4cc7777..dbd4481 100644
  constexpr std::size_t TEXTURE_BUFFER_SIZE = 2_MiB;
  
  GLenum MakePrimitiveMode(Pica::PipelineRegs::TriangleTopology topology) {
-@@ -67,6 +76,11 @@ GLenum MakeAttributeType(Pica::PipelineRegs::VertexAttributeFormat format) {
+@@ -67,6 +170,11 @@ GLenum MakeAttributeType(Pica::PipelineRegs::VertexAttributeFormat format) {
  [[nodiscard]] GLsizeiptr TextureBufferSize(const Driver& driver, bool is_lf) {
      // Use the smallest texel size from the texel views
      // which corresponds to GL_RG32F
@@ -532,7 +767,7 @@ index 4cc7777..dbd4481 100644
      GLint max_texel_buffer_size;
      glGetIntegerv(GL_MAX_TEXTURE_BUFFER_SIZE, &max_texel_buffer_size);
      GLsizeiptr candidate = std::min<GLsizeiptr>(max_texel_buffer_size * 8ULL, TEXTURE_BUFFER_SIZE);
-@@ -90,8 +104,14 @@ RasterizerOpenGL::RasterizerOpenGL(Memory::MemorySystem& memory, Pica::PicaCore&
+@@ -90,8 +198,14 @@ RasterizerOpenGL::RasterizerOpenGL(Memory::MemorySystem& memory, Pica::PicaCore&
        vertex_buffer{driver, GL_ARRAY_BUFFER, VERTEX_BUFFER_SIZE},
        uniform_buffer{driver, GL_UNIFORM_BUFFER, UNIFORM_BUFFER_SIZE},
        index_buffer{driver, GL_ELEMENT_ARRAY_BUFFER, INDEX_BUFFER_SIZE},
@@ -547,7 +782,7 @@ index 4cc7777..dbd4481 100644
  
      // Clipping plane 0 is always enabled for PICA fixed clip plane z <= 0
      state.clip_distance[0] = true;
-@@ -151,12 +171,26 @@ RasterizerOpenGL::RasterizerOpenGL(Memory::MemorySystem& memory, Pica::PicaCore&
+@@ -151,12 +265,31 @@ RasterizerOpenGL::RasterizerOpenGL(Memory::MemorySystem& memory, Pica::PicaCore&
      state.texture_buffer_lut_rg.texture_buffer = texture_buffer_lut_rg.handle;
      state.texture_buffer_lut_rgba.texture_buffer = texture_buffer_lut_rgba.handle;
      state.Apply();
@@ -563,6 +798,11 @@ index 4cc7777..dbd4481 100644
 +    init_lut_2d(TextureUnits::TextureBufferLUT_LF.Enum(), GL_RG32F, 1024, 64);
 +    init_lut_2d(TextureUnits::TextureBufferLUT_RG.Enum(), GL_RG32F, 1024, 64);
 +    init_lut_2d(TextureUnits::TextureBufferLUT_RGBA.Enum(), GL_RGBA32F, 1024, 32);
++    if (g_web_lut_mode == 2) {
++        WebCreateLutPool();
++        glActiveTexture(TextureUnits::TextureBufferLUT_LF.Enum());
++        glBindTexture(GL_TEXTURE_2D, texture_buffer_lut_lf.handle);
++    }
 +#else
      glActiveTexture(TextureUnits::TextureBufferLUT_LF.Enum());
      glTexBuffer(GL_TEXTURE_BUFFER, GL_RG32F, texture_lf_buffer.GetHandle());
@@ -574,7 +814,7 @@ index 4cc7777..dbd4481 100644
  
      // Bind index buffer for hardware shader path
      state.draw.vertex_array = hw_vao.handle;
-@@ -165,9 +199,11 @@ RasterizerOpenGL::RasterizerOpenGL(Memory::MemorySystem& memory, Pica::PicaCore&
+@@ -165,9 +298,11 @@ RasterizerOpenGL::RasterizerOpenGL(Memory::MemorySystem& memory, Pica::PicaCore&
  
      glEnable(GL_BLEND);
  
@@ -586,7 +826,185 @@ index 4cc7777..dbd4481 100644
  }
  
  RasterizerOpenGL::~RasterizerOpenGL() = default;
-@@ -517,7 +553,10 @@ bool RasterizerOpenGL::AccelerateDrawBatchInternal(bool is_indexed) {
+@@ -379,6 +514,9 @@ void RasterizerOpenGL::SetupVertexArray(u8* array_ptr, GLintptr buffer_offset,
+     state.Apply();
+ 
+     std::array<bool, 16> enable_attributes{};
++#ifdef __EMSCRIPTEN__
++    u32 loader_base = 0; // offset of this loader's fields inside an interleaved vertex
++#endif
+ 
+     for (const auto& loader : vertex_attributes.attribute_loaders) {
+         if (loader.component_count == 0 || loader.byte_count == 0) {
+@@ -397,8 +535,46 @@ void RasterizerOpenGL::SetupVertexArray(u8* array_ptr, GLintptr buffer_offset,
+                     GLint size = vertex_attributes.GetNumElements(attribute_index);
+                     GLenum type = MakeAttributeType(vertex_attributes.GetFormat(attribute_index));
+                     GLsizei stride = loader.byte_count;
++#ifdef __EMSCRIPTEN__
++                    const GLintptr field_offset =
++                        web_gather ? buffer_offset + loader_base + offset : buffer_offset + offset;
++                    if (web_gather) {
++                        stride = static_cast<GLsizei>(web_stride);
++                    }
++                    if ((stride % 4) != 0 || (field_offset % 4) != 0) {
++                        web_draw_unaligned = true;
++                    }
++                    // Integer formats feed integer shader inputs on Direct3D (see
++                    // WebUsesIntegerVertexInputs); the shader converts them to float.
++                    // Direct3D has no 3-component 8/16-bit formats, so ANGLE would convert those
++                    // on the CPU at every draw (reading the stream buffer back). Read 4
++                    // components instead; the shader sets w = 1 (AttribLoadFlags::OneW).
++                    const bool integer = type != GL_FLOAT && WebUsesIntegerVertexInputs();
++                    const HwAttribPointer pointer{
++                        .buffer = vertex_buffer.GetHandle(),
++                        .size = integer && size == 3 ? 4 : size,
++                        .type = type,
++                        .stride = stride,
++                        .offset = field_offset,
++                        .integer = integer,
++                        .valid = true,
++                    };
++                    // With orphaned stream uploads the data always starts at offset 0, so the
++                    // same vertex layout gives the same pointer and the VAO already holds it.
++                    if (!(hw_vao_pointers[input_reg] == pointer)) {
++                        if (integer) {
++                            glVertexAttribIPointer(input_reg, pointer.size, type, stride,
++                                                   reinterpret_cast<GLvoid*>(pointer.offset));
++                        } else {
++                            glVertexAttribPointer(input_reg, size, type, GL_FALSE, stride,
++                                                  reinterpret_cast<GLvoid*>(pointer.offset));
++                        }
++                        hw_vao_pointers[input_reg] = pointer;
++                    }
++#else
+                     glVertexAttribPointer(input_reg, size, type, GL_FALSE, stride,
+                                           reinterpret_cast<GLvoid*>(buffer_offset + offset));
++#endif
+                     enable_attributes[input_reg] = true;
+ 
+                     offset += vertex_attributes.GetStride(attribute_index);
+@@ -418,6 +594,15 @@ void RasterizerOpenGL::SetupVertexArray(u8* array_ptr, GLintptr buffer_offset,
+         const u32 data_size = loader.byte_count * vertex_num;
+ 
+         res_cache.FlushRegion(data_addr, data_size);
++#ifdef __EMSCRIPTEN__
++        if (web_gather) {
++            const u32 bc = loader.byte_count;
++            const u8* src = memory.GetPhysicalPointer(base_address + loader.data_offset);
++            WebGather(array_ptr + loader_base, src, web_gather, web_gather_count, web_stride, bc);
++            loader_base += Common::AlignUp(bc, 4u);
++            continue;
++        }
++#endif
+         std::memcpy(array_ptr, memory.GetPhysicalPointer(data_addr), data_size);
+ 
+         array_ptr += data_size;
+@@ -433,13 +618,31 @@ void RasterizerOpenGL::SetupVertexArray(u8* array_ptr, GLintptr buffer_offset,
+             }
+             hw_vao_enabled_attributes[i] = enable_attributes[i];
+         }
++#ifdef __EMSCRIPTEN__
++        // A draw with the array enabled may leave the current value undefined.
++        if (enable_attributes[i]) {
++            default_attrib_valid[i] = false;
++        }
++#endif
+ 
+         if (vertex_attributes.IsDefaultAttribute(i)) {
+             const u32 reg = regs.vs.GetRegisterForAttribute(i);
+             if (!enable_attributes[reg]) {
+                 const auto& attr = pica.input_default_attributes[i];
++#ifdef __EMSCRIPTEN__
++                const std::array<float, 4> value{attr.x.ToFloat32(), attr.y.ToFloat32(),
++                                                 attr.z.ToFloat32(), attr.w.ToFloat32()};
++                if (!default_attrib_valid[reg] ||
++                    std::memcmp(default_attrib_values[reg].data(), value.data(),
++                                sizeof(value)) != 0) {
++                    glVertexAttrib4f(reg, value[0], value[1], value[2], value[3]);
++                    default_attrib_values[reg] = value;
++                    default_attrib_valid[reg] = true;
++                }
++#else
+                 glVertexAttrib4f(reg, attr.x.ToFloat32(), attr.y.ToFloat32(), attr.z.ToFloat32(),
+                                  attr.w.ToFloat32());
++#endif
+             }
+         }
+     }
+@@ -506,6 +709,72 @@ bool RasterizerOpenGL::AccelerateDrawBatchInternal(bool is_indexed) {
+         return false;
+     }
+ 
++#ifdef __EMSCRIPTEN__
++    // Indexed draws and fans become plain triangle draws of vertices copied in index order: one
++    // upload per draw instead of two (vertices and indices), and nothing for ANGLE to convert.
++    if (g_web_index16 == 2 && (is_indexed || primitive_mode == GL_TRIANGLE_FAN)) {
++        const bool fan = primitive_mode == GL_TRIANGLE_FAN;
++        const u32 count = regs.pipeline.num_vertices;
++        const u32 out_count = fan ? (count >= 3 ? 3 * (count - 2) : 0) : count;
++        if (out_count == 0) {
++            return true;
++        }
++        u32 stride_total = 0;
++        for (const auto& loader : regs.pipeline.vertex_attributes.attribute_loaders) {
++            if (loader.component_count != 0 && loader.byte_count != 0) {
++                stride_total += Common::AlignUp(static_cast<u32>(loader.byte_count), 4u);
++            }
++        }
++        const std::size_t size = static_cast<std::size_t>(out_count) * stride_total;
++        if (stride_total != 0 && size <= VERTEX_BUFFER_SIZE) {
++            static std::vector<u32> gather;
++            gather.resize(out_count);
++            const u8* index_data =
++                is_indexed ? memory.GetPhysicalPointer(
++                                 regs.pipeline.vertex_attributes.GetPhysicalBaseAddress() +
++                                 regs.pipeline.index_array.offset)
++                           : nullptr;
++            const bool index_u16 = regs.pipeline.index_array.format != 0;
++            const auto source = [&](u32 i) -> u32 {
++                if (!is_indexed) {
++                    return vertex_array_info.vs_input_index_min + i;
++                }
++                return index_u16 ? reinterpret_cast<const u16*>(index_data)[i] : index_data[i];
++            };
++            if (fan) {
++                u32 k = 0;
++                const u32 first = source(0);
++                for (u32 i = 1; i + 1 < count; i++) {
++                    gather[k++] = first;
++                    gather[k++] = source(i);
++                    gather[k++] = source(i + 1);
++                }
++            } else {
++                for (u32 i = 0; i < count; i++) {
++                    gather[i] = source(i);
++                }
++            }
++            state.draw.vertex_buffer = vertex_buffer.GetHandle();
++            state.Apply();
++            u8* ptr;
++            GLintptr off;
++            std::tie(ptr, off, std::ignore) = vertex_buffer.Map(size, 4);
++            web_gather = gather.data();
++            web_gather_count = out_count;
++            web_stride = stride_total;
++            SetupVertexArray(ptr, off, vertex_array_info.vs_input_index_min,
++                             vertex_array_info.vs_input_index_max);
++            web_gather = nullptr;
++            vertex_buffer.Unmap(size);
++            if (!curr_shader_manager->ApplyTo(state, accurate_mul, count <= 6)) {
++                return true;
++            }
++            state.Apply();
++            glDrawArrays(fan ? GL_TRIANGLES : primitive_mode, 0, out_count);
++            return true;
++        }
++    }
++#endif
+     state.draw.vertex_buffer = vertex_buffer.GetHandle();
+     state.Apply();
+ 
+@@ -517,9 +786,108 @@ bool RasterizerOpenGL::AccelerateDrawBatchInternal(bool is_indexed) {
                       vertex_array_info.vs_input_index_max);
      vertex_buffer.Unmap(vertex_array_info.vs_input_size);
  
@@ -597,45 +1015,141 @@ index 4cc7777..dbd4481 100644
 +    }
      state.Apply();
  
-     if (is_indexed) {
-@@ -533,6 +572,28 @@ bool RasterizerOpenGL::AccelerateDrawBatchInternal(bool is_indexed) {
-             memory.GetPhysicalPointer(regs.pipeline.vertex_attributes.GetPhysicalBaseAddress() +
-                                       regs.pipeline.index_array.offset);
-         std::tie(buffer_ptr, buffer_offset, std::ignore) = index_buffer.Map(index_buffer_size, 4);
 +#ifdef __EMSCRIPTEN__
++    // Metal and Direct3D have neither 8-bit indices nor triangle fans: ANGLE converts both on every
++    // draw that uses them (a new index buffer each time, the costliest thing a draw can do there).
++    // Here indices are copied anyway, so they always go out as 16-bit and fans as triangle lists.
++    const bool fan = primitive_mode == GL_TRIANGLE_FAN;
++    const bool convert = g_web_index16 != 0;
++    {
++        static u32 web_draws, web_u8, web_fans, web_fans_plain, web_unaligned;
++        if (web_draw_unaligned) web_unaligned++;
++        web_draw_unaligned = false;
++        static auto web_last = std::chrono::steady_clock::now();
++        web_draws++;
++        if (is_indexed && regs.pipeline.index_array.format == 0) web_u8++;
++        if (fan) (is_indexed ? web_fans : web_fans_plain)++;
++        const auto now = std::chrono::steady_clock::now();
++        if (now - web_last > std::chrono::seconds{10}) {
++            LOG_INFO(Render_OpenGL,
++                     "[draw-mix] {} draws: {} with 8-bit indices, {} indexed fans, {} plain fans, "
++                     "{} with unaligned vertex layouts; LUTs {} uploaded, {} unchanged",
++                     web_draws, web_u8, web_fans, web_fans_plain, web_unaligned, web_lut_uploaded,
++                     web_lut_skipped);
++            web_lut_uploaded = web_lut_skipped = 0;
++            web_draws = web_u8 = web_fans = web_fans_plain = web_unaligned = 0;
++            web_last = now;
++        }
++    }
++    if (!convert && is_indexed) {
++        const bool u16_in = regs.pipeline.index_array.format != 0;
++        const std::size_t size = regs.pipeline.num_vertices * (u16_in ? 2 : 1);
++        const u8* index_data =
++            memory.GetPhysicalPointer(regs.pipeline.vertex_attributes.GetPhysicalBaseAddress() +
++                                      regs.pipeline.index_array.offset);
 +        const u32 min_idx = vertex_array_info.vs_input_index_min;
-+        if (min_idx == 0) {
-+            std::memcpy(buffer_ptr, index_data, index_buffer_size);
-+        } else if (index_u16) {
-+            const auto* src = reinterpret_cast<const u16*>(index_data);
-+            auto* dst = reinterpret_cast<u16*>(buffer_ptr);
-+            for (u32 i = 0; i < regs.pipeline.num_vertices; i++) {
-+                dst[i] = static_cast<u16>(src[i] - min_idx);
-+            }
-+        } else {
-+            for (u32 i = 0; i < regs.pipeline.num_vertices; i++) {
++        std::tie(buffer_ptr, buffer_offset, std::ignore) = index_buffer.Map(size, 4);
++        for (u32 i = 0; i < regs.pipeline.num_vertices; i++) {
++            if (u16_in) {
++                reinterpret_cast<u16*>(buffer_ptr)[i] =
++                    static_cast<u16>(reinterpret_cast<const u16*>(index_data)[i] - min_idx);
++            } else {
 +                buffer_ptr[i] = static_cast<u8>(index_data[i] - min_idx);
 +            }
 +        }
-+        index_buffer.Unmap(index_buffer_size);
-+
++        index_buffer.Unmap(size);
 +        glDrawRangeElements(primitive_mode, 0, vertex_array_info.vs_input_index_max - min_idx,
-+                            regs.pipeline.num_vertices,
-+                            index_u16 ? GL_UNSIGNED_SHORT : GL_UNSIGNED_BYTE,
++                            regs.pipeline.num_vertices, u16_in ? GL_UNSIGNED_SHORT : GL_UNSIGNED_BYTE,
 +                            reinterpret_cast<const void*>(buffer_offset));
++    } else if (convert && (is_indexed || fan)) {
++        const u32 count = regs.pipeline.num_vertices;
++        const bool index_u16 = is_indexed && regs.pipeline.index_array.format != 0;
++        const u32 out_count = fan ? (count >= 3 ? 3 * (count - 2) : 0) : count;
++        const std::size_t out_size = static_cast<std::size_t>(out_count) * 2;
++        if (out_count == 0) {
++            return true;
++        }
++        if (out_size > INDEX_BUFFER_SIZE) {
++            LOG_WARNING(Render_OpenGL, "Too large index input size {}", out_size);
++            return false;
++        }
++        const u8* index_data =
++            is_indexed ? memory.GetPhysicalPointer(
++                             regs.pipeline.vertex_attributes.GetPhysicalBaseAddress() +
++                             regs.pipeline.index_array.offset)
++                       : nullptr;
++        const u32 min_idx = is_indexed ? vertex_array_info.vs_input_index_min : 0;
++        const auto source = [&](u32 i) -> u16 {
++            if (!is_indexed) {
++                return static_cast<u16>(i);
++            }
++            const u32 v = index_u16 ? reinterpret_cast<const u16*>(index_data)[i] : index_data[i];
++            return static_cast<u16>(v - min_idx);
++        };
++        std::tie(buffer_ptr, buffer_offset, std::ignore) = index_buffer.Map(out_size, 4);
++        auto* dst = reinterpret_cast<u16*>(buffer_ptr);
++        if (fan) {
++            const u16 first = source(0);
++            for (u32 i = 1; i + 1 < count; i++) {
++                *dst++ = first;
++                *dst++ = source(i);
++                *dst++ = source(i + 1);
++            }
++        } else if (index_u16 && min_idx == 0) {
++            std::memcpy(dst, index_data, out_size);
++        } else {
++            for (u32 i = 0; i < count; i++) {
++                dst[i] = source(i);
++            }
++        }
++        index_buffer.Unmap(out_size);
++        const u32 max_idx = is_indexed ? vertex_array_info.vs_input_index_max - min_idx : count - 1;
++        glDrawRangeElements(fan ? GL_TRIANGLES : primitive_mode, 0, max_idx, out_count,
++                            GL_UNSIGNED_SHORT, reinterpret_cast<const void*>(buffer_offset));
++    } else {
++        glDrawArrays(primitive_mode, 0, regs.pipeline.num_vertices);
++    }
++    return true;
 +#else
-         std::memcpy(buffer_ptr, index_data, index_buffer_size);
-         index_buffer.Unmap(index_buffer_size);
- 
-@@ -542,6 +603,7 @@ bool RasterizerOpenGL::AccelerateDrawBatchInternal(bool is_indexed) {
-                                       index_u16 ? GL_UNSIGNED_SHORT : GL_UNSIGNED_BYTE,
-                                       reinterpret_cast<const void*>(buffer_offset),
-                                       -static_cast<GLint>(vertex_array_info.vs_input_index_min));
-+#endif
-     } else {
+     if (is_indexed) {
+         bool index_u16 = regs.pipeline.index_array.format != 0;
+         std::size_t index_buffer_size = regs.pipeline.num_vertices * (index_u16 ? 2 : 1);
+@@ -546,6 +914,7 @@ bool RasterizerOpenGL::AccelerateDrawBatchInternal(bool is_indexed) {
          glDrawArrays(primitive_mode, 0, regs.pipeline.num_vertices);
      }
-@@ -648,11 +710,12 @@ bool RasterizerOpenGL::Draw(bool accelerate, bool is_indexed) {
+     return true;
++#endif
+ }
+ 
+ void RasterizerOpenGL::DrawTriangles() {
+@@ -555,8 +924,13 @@ void RasterizerOpenGL::DrawTriangles() {
+ }
+ 
+ bool RasterizerOpenGL::Draw(bool accelerate, bool is_indexed) {
++    WEB_TIMING_SCOPE(Draw);
+     MICROPROFILE_SCOPE(OpenGL_Drawing);
+     const DebugScope scope(runtime, Common::Vec4f{}, "RasterizerOpenGL::Draw");
++#ifdef __EMSCRIPTEN__
++    std::optional<VideoCore::WebTiming::Scope> web_setup_scope;
++    web_setup_scope.emplace(VideoCore::WebTiming::DrawSetup);
++#endif
+ 
+     SyncDrawState();
+ 
+@@ -628,6 +1002,12 @@ bool RasterizerOpenGL::Draw(bool accelerate, bool is_indexed) {
+     // Sync and bind the texture surfaces
+     SyncTextureUnits(framebuffer);
+     state.Apply();
++#ifdef __EMSCRIPTEN__
++    web_setup_scope.reset();
++    std::optional<VideoCore::WebTiming::Scope> web_batch_scope;
++    web_batch_scope.emplace(accelerate ? VideoCore::WebTiming::DrawBatch
++                                       : VideoCore::WebTiming::SwDraw);
++#endif
+ 
+     // Sync and bind the shader
+     curr_shader_manager->UseFragmentShader(regs, user_config);
+@@ -648,11 +1028,12 @@ bool RasterizerOpenGL::Draw(bool accelerate, bool is_indexed) {
          state.draw.vertex_buffer = vertex_buffer.GetHandle();
          curr_shader_manager->UseTrivialVertexShader();
          curr_shader_manager->UseTrivialGeometryShader();
@@ -650,9 +1164,62 @@ index 4cc7777..dbd4481 100644
               base_vertex += max_vertices) {
              const std::size_t vertices = std::min(max_vertices, vertex_batch.size() - base_vertex);
              const std::size_t vertex_size = vertices * sizeof(HardwareVertex);
-@@ -931,9 +994,14 @@ void RasterizerOpenGL::SyncAndUploadLUTsLF() {
+@@ -666,6 +1047,9 @@ bool RasterizerOpenGL::Draw(bool accelerate, bool is_indexed) {
+         }
      }
  
++#ifdef __EMSCRIPTEN__
++    web_batch_scope.reset();
++#endif
+     // Resolve after drawing, slow initial approach to ensure the MSAA and non-MSAA buffers are
+     // always in sync
+     if (framebuffer->color_id != VideoCore::SurfaceId{}) {
+@@ -930,10 +1314,57 @@ void RasterizerOpenGL::SyncAndUploadLUTsLF() {
+         return;
+     }
+ 
++#ifdef __EMSCRIPTEN__
++    if (g_web_lut_mode == 2) {
++        constexpr u32 rows = web_lf_rows;
++        static std::array<Common::Vec2f, 1024 * rows> data{};
++        // The converted tables stay in `data`; only the ones the game rewrote are converted again.
++        static bool all_converted = false;
++        if (!all_converted) {
++            pica.lighting.lut_dirty = pica.lighting.LutAllDirty;
++            pica.fog.lut_dirty = true;
++            all_converted = true;
++        }
++        for (u32 dirty = pica.lighting.lut_dirty; dirty != 0; dirty &= dirty - 1) {
++            const u32 index = std::countr_zero(dirty);
++            const auto& lut = pica.lighting.luts[index];
++            for (u32 i = 0; i < lut.size(); i++) {
++                data[index * 256 + i] = {lut[i].ToFloat(), lut[i].DiffToFloat()};
++            }
++        }
++        for (u32 index = 0; index < Pica::LightingRegs::NumLightingSampler; index++) {
++            fs_data.lighting_lut_offset[index / 4][index % 4] = static_cast<int>(index * 256);
++        }
++        constexpr u32 fog_base = Pica::LightingRegs::NumLightingSampler * 256;
++        if (pica.fog.lut_dirty) {
++            for (u32 i = 0; i < pica.fog.lut.size(); i++) {
++                data[fog_base + i] = {pica.fog.lut[i].ToFloat(), pica.fog.lut[i].DiffToFloat()};
++            }
++        }
++        fs_data.fog_lut_offset = static_cast<int>(fog_base);
++        fs_data_dirty = true;
++        pica.lighting.lut_dirty = 0;
++        pica.fog.lut_dirty = false;
++        WebCreateLutPool();
++        glActiveTexture(TextureUnits::TextureBufferLUT_LF.Enum());
++        const GLuint tex = web_lf_pool[web_lf_next++ % web_lf_pool.size()];
++        glBindTexture(GL_TEXTURE_2D, tex);
++        glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
++        glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 1024, rows, GL_RG, GL_FLOAT, data.data());
++        state.texture_buffer_lut_lf.texture_buffer = tex;
++        web_lut_uploaded++;
++        return;
++    }
++#endif
      std::size_t bytes_used = 0;
 +#ifdef __EMSCRIPTEN__
 +    constexpr std::size_t row_bytes = 1024 * sizeof(Common::Vec2f);
@@ -665,12 +1232,55 @@ index 4cc7777..dbd4481 100644
  
      if (invalidate) {
          pica.lighting.lut_dirty = pica.lighting.LutAllDirty;
-@@ -968,7 +1036,19 @@ void RasterizerOpenGL::SyncAndUploadLUTsLF() {
+@@ -950,6 +1381,22 @@ void RasterizerOpenGL::SyncAndUploadLUTsLF() {
+         for (u32 i = 0; i < source_lut.size(); i++) {
+             new_data[i] = {source_lut[i].ToFloat(), source_lut[i].DiffToFloat()};
+         }
++#ifdef __EMSCRIPTEN__
++        // Games rewrite LUT registers with the same data all the time, and every upload into the
++        // LUT texture costs a render pass break on Metal (texture in use): keep the copy already
++        // in the texture when nothing changed. A wrap of the ring (invalidate) uploads all again.
++        {
++            auto& last = web_lut_last[index];
++            const std::size_t bytes = source_lut.size() * sizeof(Common::Vec2f);
++            if (!invalidate && web_lut_valid[index] && std::memcmp(last.data(), new_data, bytes) == 0) {
++                web_lut_skipped++;
++                continue;
++            }
++            std::memcpy(last.data(), new_data, bytes);
++            web_lut_valid[index] = true;
++            web_lut_uploaded++;
++        }
++#endif
+         fs_data.lighting_lut_offset[index / 4][index % 4] =
+             static_cast<int>((offset + bytes_used) / sizeof(Common::Vec2f));
+         fs_data_dirty = true;
+@@ -962,13 +1409,39 @@ void RasterizerOpenGL::SyncAndUploadLUTsLF() {
+         for (u32 i = 0; i < pica.fog.lut.size(); i++) {
+             new_data[i] = {pica.fog.lut[i].ToFloat(), pica.fog.lut[i].DiffToFloat()};
+         }
++#ifdef __EMSCRIPTEN__
++        const std::size_t fog_bytes = pica.fog.lut.size() * sizeof(Common::Vec2f);
++        if (!invalidate && web_fog_valid && std::memcmp(web_fog_last.data(), new_data, fog_bytes) == 0) {
++            web_lut_skipped++;
++            pica.fog.lut_dirty = false;
++        } else {
++            std::memcpy(web_fog_last.data(), new_data, fog_bytes);
++            web_fog_valid = true;
++            web_lut_uploaded++;
++        }
++    }
++    if (pica.fog.lut_dirty) {
++#endif
+         fs_data.fog_lut_offset = static_cast<int>((offset + bytes_used) / sizeof(Common::Vec2f));
+         fs_data_dirty = true;
+         bytes_used += pica.fog.lut.size() * sizeof(Common::Vec2f);
          pica.fog.lut_dirty = false;
      }
  
 +#ifdef __EMSCRIPTEN__
-+    if (bytes_used > 0) {
++    if (bytes_used > 0 && !(g_web_lut_mode == 1 && web_lf_uploaded_once)) {
++        web_lf_uploaded_once = true;
 +        const GLint y = static_cast<GLint>(offset / row_bytes);
 +        const GLsizei rows = static_cast<GLsizei>((bytes_used + row_bytes - 1) / row_bytes);
 +        glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
@@ -685,7 +1295,7 @@ index 4cc7777..dbd4481 100644
  }
  
  void RasterizerOpenGL::SyncAndUploadLUTs() {
-@@ -982,8 +1062,13 @@ void RasterizerOpenGL::SyncAndUploadLUTs() {
+@@ -982,8 +1455,13 @@ void RasterizerOpenGL::SyncAndUploadLUTs() {
      }
  
      std::size_t bytes_used = 0;
@@ -699,7 +1309,7 @@ index 4cc7777..dbd4481 100644
  
      if (invalidate) {
          pica.proctex.table_dirty = pica.proctex.TableAllDirty;
-@@ -1041,7 +1126,25 @@ void RasterizerOpenGL::SyncAndUploadLUTs() {
+@@ -1041,7 +1519,25 @@ void RasterizerOpenGL::SyncAndUploadLUTs() {
  
      pica.proctex.table_dirty = 0;
  
@@ -718,15 +1328,96 @@ index 4cc7777..dbd4481 100644
 +        glBindTexture(GL_TEXTURE_2D, texture_buffer_lut_rgba.handle);
 +        glTexSubImage2D(GL_TEXTURE_2D, 0, 0, y_rgba, 1024, rows_rgba, GL_RGBA, GL_FLOAT, buffer);
 +    }
-+    texture_buffer.Unmap(bytes_used);
-+#else
      texture_buffer.Unmap(bytes_used);
++#else
++    texture_buffer.Unmap(bytes_used);
 +#endif
  }
  
  void RasterizerOpenGL::UploadUniforms(bool accelerate_draw) {
+@@ -1062,18 +1558,31 @@ void RasterizerOpenGL::UploadUniforms(bool accelerate_draw) {
+     const auto [uniforms, offset, invalidate] =
+         uniform_buffer.Map(uniform_size, uniform_buffer_alignment);
+ 
++    const auto bind_range = [this](GLuint binding, GLintptr range_offset, GLsizeiptr size) {
++#ifdef __EMSCRIPTEN__
++        // Orphaned uploads (gl_stream_buffer) rewrite all blocks at the same offsets, so the
++        // binding points usually already hold this range.
++        auto& bound = uniform_ranges[binding];
++        if (bound.buffer == uniform_buffer.GetHandle() && bound.offset == range_offset &&
++            bound.size == size) {
++            return;
++        }
++        bound = {uniform_buffer.GetHandle(), range_offset, size};
++#endif
++        glBindBufferRange(GL_UNIFORM_BUFFER, binding, uniform_buffer.GetHandle(), range_offset,
++                          size);
++    };
++
+     if (vs_data_dirty || invalidate) {
+         std::memcpy(uniforms + used_bytes, &vs_data, sizeof(vs_data));
+-        glBindBufferRange(GL_UNIFORM_BUFFER, UniformBindings::VSData, uniform_buffer.GetHandle(),
+-                          offset + used_bytes, sizeof(vs_data));
++        bind_range(UniformBindings::VSData, offset + used_bytes, sizeof(vs_data));
+         vs_data_dirty = false;
+         used_bytes += uniform_size_aligned_vs;
+     }
+ 
+     if (fs_data_dirty || invalidate) {
+         std::memcpy(uniforms + used_bytes, &fs_data, sizeof(fs_data));
+-        glBindBufferRange(GL_UNIFORM_BUFFER, UniformBindings::FSData, uniform_buffer.GetHandle(),
+-                          offset + used_bytes, sizeof(fs_data));
++        bind_range(UniformBindings::FSData, offset + used_bytes, sizeof(fs_data));
+         fs_data_dirty = false;
+         used_bytes += uniform_size_aligned_fs;
+     }
+@@ -1082,8 +1591,7 @@ void RasterizerOpenGL::UploadUniforms(bool accelerate_draw) {
+         VSPicaUniformData vs_uniforms;
+         vs_uniforms.SetFromRegs(pica.vs_setup);
+         std::memcpy(uniforms + used_bytes, &vs_uniforms, sizeof(vs_uniforms));
+-        glBindBufferRange(GL_UNIFORM_BUFFER, UniformBindings::VSPicaData,
+-                          uniform_buffer.GetHandle(), offset + used_bytes, sizeof(vs_uniforms));
++        bind_range(UniformBindings::VSPicaData, offset + used_bytes, sizeof(vs_uniforms));
+         pica.vs_setup.uniforms_dirty = false;
+         used_bytes += uniform_size_aligned_vs_pica;
+     }
+diff --git a/src/video_core/renderer_opengl/gl_rasterizer.h b/src/video_core/renderer_opengl/gl_rasterizer.h
+index fef649e62..c945f95f4 100644
+--- a/src/video_core/renderer_opengl/gl_rasterizer.h
++++ b/src/video_core/renderer_opengl/gl_rasterizer.h
+@@ -114,6 +114,30 @@ private:
+     OGLVertexArray sw_vao; // VAO for software shader draw
+     OGLVertexArray hw_vao; // VAO for hardware shader / accelerate draw
+     std::array<bool, 16> hw_vao_enabled_attributes{};
++#ifdef __EMSCRIPTEN__
++    // Last state set through glVertexAttrib(I)Pointer on hw_vao, glVertexAttrib4f and
++    // glBindBufferRange, so unchanged state is not set again on every draw: each WebGL call is
++    // validated and serialized by the browser, and these were ~60% of NSMB2's ~3000 calls per frame.
++    struct HwAttribPointer {
++        GLuint buffer = 0;
++        GLint size = 0;
++        GLenum type = 0;
++        GLsizei stride = 0;
++        GLintptr offset = 0;
++        bool integer = false;
++        bool valid = false;
++        bool operator==(const HwAttribPointer&) const = default;
++    };
++    std::array<HwAttribPointer, 16> hw_vao_pointers{};
++    std::array<std::array<float, 4>, 16> default_attrib_values{};
++    std::array<bool, 16> default_attrib_valid{};
++    struct UniformRange {
++        GLuint buffer = 0;
++        GLintptr offset = -1;
++        GLsizeiptr size = 0;
++    };
++    std::array<UniformRange, 3> uniform_ranges{};
++#endif
+ 
+     OGLStreamBuffer vertex_buffer;
+     OGLStreamBuffer uniform_buffer;
 diff --git a/src/video_core/renderer_opengl/gl_shader_disk_cache.cpp b/src/video_core/renderer_opengl/gl_shader_disk_cache.cpp
-index 3dae1fd..c2ac2af 100644
+index 3dae1fd1f..c2ac2af47 100644
 --- a/src/video_core/renderer_opengl/gl_shader_disk_cache.cpp
 +++ b/src/video_core/renderer_opengl/gl_shader_disk_cache.cpp
 @@ -395,6 +395,9 @@ void ShaderDiskCache::SaveDecompiled(u64 unique_identifier, const std::string& c
@@ -750,10 +1441,16 @@ index 3dae1fd..c2ac2af 100644
          return;
  
 diff --git a/src/video_core/renderer_opengl/gl_shader_manager.cpp b/src/video_core/renderer_opengl/gl_shader_manager.cpp
-index 411b762..ef4159c 100644
+index 411b7624c..0ee2b4676 100644
 --- a/src/video_core/renderer_opengl/gl_shader_manager.cpp
 +++ b/src/video_core/renderer_opengl/gl_shader_manager.cpp
-@@ -8,7 +8,9 @@
+@@ -3,12 +3,15 @@
+ // Refer to the misc/licenses/gplv2.txt file included.
+ 
+ #include <algorithm>
++#include <chrono>
+ #include <mutex>
+ #include <set>
  #include <span>
  #include <thread>
  #include <unordered_map>
@@ -763,15 +1460,44 @@ index 411b762..ef4159c 100644
  #include "common/hash.h"
  #include "common/settings.h"
  #include "core/frontend/emu_window.h"
-@@ -17,6 +19,7 @@
+@@ -17,7 +20,9 @@
  #include "video_core/renderer_opengl/gl_resource_manager.h"
  #include "video_core/renderer_opengl/gl_shader_disk_cache.h"
  #include "video_core/renderer_opengl/gl_shader_manager.h"
 +#include "video_core/renderer_opengl/gl_shader_util.h"
  #include "video_core/renderer_opengl/gl_state.h"
++#include "video_core/shader/generator/glsl_shader_decompiler.h"
  #include "video_core/shader/generator/glsl_fs_shader_gen.h"
  #include "video_core/shader/generator/glsl_shader_gen.h"
-@@ -69,6 +72,9 @@ static OGLProgram GeneratePrecompiledProgram(const ShaderDiskCacheDump& dump,
+ #include "video_core/shader/generator/profile.h"
+@@ -25,8 +30,26 @@
+ using namespace Pica::Shader::Generator;
+ using Pica::Shader::FSConfig;
+ 
++#ifdef __EMSCRIPTEN__
++#include <emscripten.h>
++#endif
++
+ namespace OpenGL {
+ 
++#ifdef __EMSCRIPTEN__
++// GAEMBOY web: logs shader work that takes long enough to show up as a hitch.
++static double WebShaderNow() {
++    return emscripten_get_now();
++}
++static void WebShaderTime(const char* what, double t0, std::size_t bytes = 0) {
++    const double dt = emscripten_get_now() - t0;
++    if (dt >= 4.0) {
++        LOG_INFO(Render_OpenGL, "[shader-time] {} {:.1f} ms ({} bytes)", what, dt, bytes);
++    }
++}
++#endif
++
++
+ static u64 GetUniqueIdentifier(const Pica::RegsInternal& regs, const ProgramCode& code) {
+     std::size_t hash = 0;
+     u64 regs_uid =
+@@ -69,6 +92,9 @@ static OGLProgram GeneratePrecompiledProgram(const ShaderDiskCacheDump& dump,
  }
  
  static std::set<GLenum> GetSupportedFormats() {
@@ -781,17 +1507,76 @@ index 411b762..ef4159c 100644
      std::set<GLenum> supported_formats;
  
      GLint num_formats{};
-@@ -326,6 +332,9 @@ public:
+@@ -165,8 +191,17 @@ public:
+         OGLShaderStage& cached_shader = iter->second;
+         std::optional<std::string> result{};
+         if (new_shader) {
++#ifdef __EMSCRIPTEN__
++            double t0 = WebShaderNow();
++            result = CodeGenerator(config, args...);
++            WebShaderTime("fs generate", t0, result->size());
++            t0 = WebShaderNow();
++            cached_shader.Create(result->c_str(), ShaderType);
++            WebShaderTime("fs create", t0, result->size());
++#else
+             result = CodeGenerator(config, args...);
+             cached_shader.Create(result->c_str(), ShaderType);
++#endif
+         }
+         return {iter->first, cached_shader.GetHandle(), std::move(result)};
+     }
+@@ -205,7 +240,13 @@ public:
+         const size_t key_hash = key.Hash();
+         auto map_it = shader_map.find(key_hash);
+         if (map_it == shader_map.end()) {
++#ifdef __EMSCRIPTEN__
++            const double gen0 = WebShaderNow();
++#endif
+             auto program = Common::HashableString(CodeGenerator(setup, key, extra));
++#ifdef __EMSCRIPTEN__
++            WebShaderTime("vs generate", gen0, program.size());
++#endif
+             if (program.empty()) {
+                 shader_map[key_hash] = nullptr;
+                 return {0, 0, std::nullopt};
+@@ -216,7 +257,13 @@ public:
+             OGLShaderStage& cached_shader = iter->second;
+             if (new_shader) {
+                 result = std::move(program);
++#ifdef __EMSCRIPTEN__
++                const double t0 = WebShaderNow();
++                cached_shader.Create((*result).c_str(), ShaderType);
++                WebShaderTime("vs create", t0, result->size());
++#else
+                 cached_shader.Create((*result).c_str(), ShaderType);
++#endif
+             }
+             shader_map[key_hash] = &cached_shader;
+             return {key_hash, cached_shader.GetHandle(), std::move(result)};
+@@ -287,6 +334,9 @@ public:
+             .has_gl_nv_fragment_shader_barycentric = false,
+             .is_vulkan = false,
+         };
++#ifdef __EMSCRIPTEN__
++        LoadWebShaderProgramCache();
++#endif
+     }
+ 
+     struct ShaderTuple {
+@@ -326,6 +376,12 @@ public:
  
      FragmentShaders fragment_shaders;
      std::unordered_map<u64, OGLProgram> program_cache;
 +#ifdef __EMSCRIPTEN__
-+    std::unordered_set<GLuint> pending_programs;
++    // Pending link -> last time its completion was polled (Safari's COMPLETION_STATUS query can
++    // block on the GPU process, so each program is polled at most once per interval).
++    std::unordered_map<GLuint, std::chrono::steady_clock::time_point> pending_programs;
++    std::unordered_set<GLuint> failed_programs;
 +#endif
      OGLPipeline pipeline;
      ShaderDiskCache disk_cache;
  
-@@ -335,7 +344,12 @@ public:
+@@ -335,13 +391,38 @@ public:
  
          // Enable the geometry-shader only if we are actually doing per-fragment lighting
          // and care about proper quaternions. Otherwise just use standard vertex+fragment shaders.
@@ -804,7 +1589,71 @@ index 411b762..ef4159c 100644
  
          res.use_clip_planes = profile.has_clip_planes;
          res.use_geometry_shader = use_geometry_shader;
-@@ -396,9 +410,16 @@ void ShaderProgramManager::UseFixedGeometryShader(const Pica::RegsInternal& regs
+         res.sanitize_mul = accurate_mul;
+         res.separable_shader = separable;
+         res.load_flags.fill(AttribLoadFlags::Float);
++#ifdef __EMSCRIPTEN__
++        // Integer vertex formats recorded by UseProgrammableVertexShader (Direct3D only).
++        for (u32 i = 0; i < config.state.used_input_vertex_attributes; i++) {
++            const auto& attr = config.state.input_vertex_attributes[i];
++            switch (static_cast<Pica::PipelineRegs::VertexAttributeFormat>(attr.type)) {
++            case Pica::PipelineRegs::VertexAttributeFormat::BYTE:
++            case Pica::PipelineRegs::VertexAttributeFormat::SHORT:
++                res.load_flags[attr.location] = AttribLoadFlags::Sint;
++                break;
++            case Pica::PipelineRegs::VertexAttributeFormat::UBYTE:
++                res.load_flags[attr.location] = AttribLoadFlags::Uint;
++                break;
++            default:
++                break;
++            }
++            if (attr.size == 3) {
++                res.load_flags[attr.location] |= AttribLoadFlags::OneW;
++            }
++        }
++#endif
+ 
+         return res;
+     }
+@@ -360,6 +441,37 @@ bool ShaderProgramManager::UseProgrammableVertexShader(const Pica::RegsInternal&
+                                                        bool accurate_mul) {
+ 
+     PicaVSConfig config{regs, setup};
++#ifdef __EMSCRIPTEN__
++    // Direct3D (ANGLE on Windows) needs if-chain jump tables; other backends keep the switch.
++    Pica::Shader::Generator::GLSL::g_jump_table_if_chain = WebUsesIntegerVertexInputs();
++    if (WebUsesIntegerVertexInputs()) {
++        // Record the integer-format attributes (same walk as RasterizerOpenGL::SetupVertexArray)
++        // so they become part of the shader key and get integer inputs.
++        const auto& vertex_attributes = regs.pipeline.vertex_attributes;
++        u8 count = 0;
++        for (const auto& loader : vertex_attributes.attribute_loaders) {
++            if (loader.component_count == 0 || loader.byte_count == 0) {
++                continue;
++            }
++            for (u32 comp = 0; comp < loader.component_count && comp < 12; ++comp) {
++                const u32 attribute_index = loader.GetComponent(comp);
++                if (attribute_index >= 12 || vertex_attributes.GetNumElements(attribute_index) == 0) {
++                    continue;
++                }
++                const auto format = vertex_attributes.GetFormat(attribute_index);
++                if (format == Pica::PipelineRegs::VertexAttributeFormat::FLOAT || count >= 16) {
++                    continue;
++                }
++                auto& dst = config.state.input_vertex_attributes[count++];
++                dst.location = static_cast<u8>(regs.vs.GetRegisterForAttribute(attribute_index));
++                dst.type = static_cast<u8>(format);
++                // Only 3-component attributes change the shader (see SetupVertexArray).
++                dst.size = vertex_attributes.GetNumElements(attribute_index) == 3 ? 3 : 0;
++            }
++        }
++        config.state.used_input_vertex_attributes = count;
++    }
++#endif
+     ExtraVSConfig extra = impl->CalcExtraConfig(config, accurate_mul);
+ 
+     auto [hash, handle, result] = impl->programmable_vertex_shaders.Get(config, extra, setup);
+@@ -396,9 +508,16 @@ void ShaderProgramManager::UseFixedGeometryShader(const Pica::RegsInternal& regs
          .separable_shader = impl->separable,
      };
  
@@ -821,7 +1670,7 @@ index 411b762..ef4159c 100644
  }
  
  void ShaderProgramManager::UseTrivialGeometryShader() {
-@@ -422,7 +443,7 @@ void ShaderProgramManager::UseFragmentShader(const Pica::RegsInternal& regs,
+@@ -422,7 +541,7 @@ void ShaderProgramManager::UseFragmentShader(const Pica::RegsInternal& regs,
      }
  }
  
@@ -830,7 +1679,7 @@ index 411b762..ef4159c 100644
      if (impl->separable) {
          if (driver.HasBug(DriverBug::ShaderStageChangeFreeze)) {
              glUseProgramStages(
-@@ -438,6 +459,27 @@ void ShaderProgramManager::ApplyTo(OpenGLState& state, bool accurate_mul) {
+@@ -438,6 +557,62 @@ void ShaderProgramManager::ApplyTo(OpenGLState& state, bool accurate_mul) {
      } else {
          const u64 unique_identifier = impl->current.GetConfigHash();
          OGLProgram& cached_program = impl->program_cache[unique_identifier];
@@ -838,18 +1687,53 @@ index 411b762..ef4159c 100644
 +        if (g_web_shader_mode == 1) {
 +            // Link in the background (KHR_parallel_shader_compile) and skip draws until it is
 +            // ready, like the Vulkan async shader path, instead of stalling the frame.
++            {
++                // Game shaders take priority: warm-up pauses while a recently drawn one is
++                // linking (stale entries that are no longer drawn do not hold it back).
++                const auto now = std::chrono::steady_clock::now();
++                const auto recent = std::count_if(
++                    impl->pending_programs.begin(), impl->pending_programs.end(),
++                    [now](const auto& entry) {
++                        return now - entry.second < std::chrono::milliseconds{250};
++                    });
++                g_web_shader_compiling = static_cast<int>(recent);
++                PumpWebShaderWarmup(recent > 0);
++            }
 +            if (cached_program.handle == 0) {
++                const double t0 = WebShaderNow();
 +                cached_program.handle = LoadProgramDeferred(
 +                    std::array{impl->current.vs, impl->current.gs, impl->current.fs});
-+                impl->pending_programs.insert(cached_program.handle);
++                WebShaderTime("program link start", t0);
++                if (!TakeWebProgramReady(cached_program.handle)) {
++                    impl->pending_programs.emplace(cached_program.handle,
++                                                   std::chrono::steady_clock::time_point{});
++                }
 +            }
-+            if (impl->pending_programs.contains(cached_program.handle)) {
-+                if (!wait_built && !IsProgramLinkDone(cached_program.handle)) {
++            if (impl->failed_programs.contains(cached_program.handle)) {
++                return false;
++            }
++            if (const auto pending = impl->pending_programs.find(cached_program.handle);
++                pending != impl->pending_programs.end()) {
++                // Never block on an unfinished link, whatever the draw size: a brief visual
++                // fallback is preferred over a gameplay stall.
++                constexpr std::chrono::milliseconds poll_interval{16};
++                const auto now = std::chrono::steady_clock::now();
++                if (now - pending->second < poll_interval) {
 +                    return false;
 +                }
-+                FinalizeProgram(cached_program.handle,
-+                                fmt::format("{:016x}", unique_identifier));
++                pending->second = now;
++                if (!IsProgramLinkDone(cached_program.handle)) {
++                    return false;
++                }
++                const double fin0 = WebShaderNow();
++                const bool linked = FinalizeProgram(cached_program.handle,
++                                                    fmt::format("{:016x}", unique_identifier));
++                WebShaderTime("program finalize", fin0);
 +                impl->pending_programs.erase(cached_program.handle);
++                if (!linked) {
++                    impl->failed_programs.insert(cached_program.handle);
++                    return false;
++                }
 +            }
 +            state.draw.shader_program = cached_program.handle;
 +            return true;
@@ -858,7 +1742,7 @@ index 411b762..ef4159c 100644
          if (cached_program.handle == 0) {
              cached_program.Create(false,
                                    std::array{impl->current.vs, impl->current.gs, impl->current.fs});
-@@ -446,6 +488,7 @@ void ShaderProgramManager::ApplyTo(OpenGLState& state, bool accurate_mul) {
+@@ -446,6 +621,7 @@ void ShaderProgramManager::ApplyTo(OpenGLState& state, bool accurate_mul) {
          }
          state.draw.shader_program = cached_program.handle;
      }
@@ -866,60 +1750,287 @@ index 411b762..ef4159c 100644
  }
  
  u64 ShaderProgramManager::GetProgramID() const {
-@@ -598,6 +641,9 @@ void ShaderProgramManager::LoadDiskCache(const std::atomic_bool& stop_loading,
+@@ -598,6 +774,10 @@ void ShaderProgramManager::LoadDiskCache(const std::atomic_bool& stop_loading,
      if (compilation_failed) {
          // Invalidate the precompiled cache if a shader dumped shader was rejected
          impl->program_cache.clear();
 +#ifdef __EMSCRIPTEN__
 +        impl->pending_programs.clear();
++        impl->failed_programs.clear();
 +#endif
          disk_cache.InvalidatePrecompiled();
          dumps.clear();
          precompiled_cache_altered = true;
 diff --git a/src/video_core/renderer_opengl/gl_shader_manager.h b/src/video_core/renderer_opengl/gl_shader_manager.h
-index 024e6c8..253f1f8 100644
+index 024e6c8ee..df2f6275e 100644
 --- a/src/video_core/renderer_opengl/gl_shader_manager.h
 +++ b/src/video_core/renderer_opengl/gl_shader_manager.h
-@@ -52,7 +52,9 @@ public:
+@@ -52,7 +52,10 @@ public:
  
      void UseFragmentShader(const Pica::RegsInternal& config, const Pica::Shader::UserConfig& user);
  
 -    void ApplyTo(OpenGLState& state, bool accurate_mul);
 +    /// Binds the current program. Returns false when the program is still being built
-+    /// asynchronously and wait_built is false; the caller should skip the draw.
++    /// asynchronously; the caller should skip the draw. In web async shader mode wait_built is
++    /// ignored and an unfinished link is never waited for.
 +    bool ApplyTo(OpenGLState& state, bool accurate_mul, bool wait_built = true);
  
      u64 GetProgramID() const;
  
 diff --git a/src/video_core/renderer_opengl/gl_shader_util.cpp b/src/video_core/renderer_opengl/gl_shader_util.cpp
-index 8f02213..49882e0 100644
+index 8f022132d..98c7099cc 100644
 --- a/src/video_core/renderer_opengl/gl_shader_util.cpp
 +++ b/src/video_core/renderer_opengl/gl_shader_util.cpp
-@@ -2,10 +2,14 @@
+@@ -2,18 +2,823 @@
  // Licensed under GPLv2 or any later version
  // Refer to the misc/licenses/gplv2.txt file included.
  
 +#include <algorithm>
  #include <array>
++#include <chrono>
++#include <cstdint>
++#include <cstdio>
++#include <deque>
++#include <fstream>
  #include <string>
++#include <unordered_map>
++#include <unordered_set>
  #include <vector>
  #include <glad/glad.h>
 +#ifdef __EMSCRIPTEN__
++#include <emscripten/em_js.h>
 +#include <emscripten/html5.h>
 +#endif
  #include "common/assert.h"
  #include "common/logging/log.h"
  #include "video_core/renderer_opengl/gl_shader_util.h"
-@@ -13,7 +17,199 @@
+ #include "video_core/renderer_opengl/gl_vars.h"
  
++#ifdef __EMSCRIPTEN__
++// Unmasked renderer string of the current WebGL context ("ANGLE (..., Direct3D11 ...)" on Windows).
++EM_JS(int, gb3ds_webgl_is_d3d, (), {
++    try {
++        var gl = GL.currentContext && GL.currentContext.GLctx;
++        if (!gl) return 0;
++        var ext = gl.getExtension('WEBGL_debug_renderer_info');
++        var name = String(gl.getParameter(ext ? ext.UNMASKED_RENDERER_WEBGL : gl.RENDERER));
++        return /Direct3D|D3D11|D3D9/i.test(name) ? 1 : 0;
++    } catch (e) {
++        return 0;
++    }
++});
++#endif
++
  namespace OpenGL {
  
 +#ifdef __EMSCRIPTEN__
 +// 1 = async (KHR_parallel_shader_compile, no blocking status queries), 0 = classic sync path.
 +int g_web_shader_mode = 1;
++int g_web_int_attribs = -1;
++std::string g_web_shader_cache_id;
 +
 +namespace {
 +constexpr GLenum GL_COMPLETION_STATUS_KHR = 0x91B1;
++// v1 stored both full sources per program (~50 KB each with NSMB2's vertex shaders), so its 4 MB
++// cap held ~130 programs and every new one evicted one the game would need again. v2 stores each
++// source once and programs as pairs of source indices; a v1 file is migrated on first load.
++// One list per game (g_web_shader_cache_id, from the frontend): a shared list made every boot
++// warm up the other games' programs too, and games evicted each other's. The shared v1 and v2
++// lists of earlier builds are migrated into the first game that starts.
++constexpr char WEB_SHADER_CACHE_V1_PATH[] = "/gaemboy/3ds/saves/web-shader-cache-v1.bin";
++constexpr char WEB_SHADER_CACHE_SHARED_V2_PATH[] = "/gaemboy/3ds/saves/web-shader-cache-v2.bin";
++std::string WebShaderCachePath() {
++    return g_web_shader_cache_id.empty()
++               ? std::string{WEB_SHADER_CACHE_SHARED_V2_PATH}
++               : "/gaemboy/3ds/saves/web-shaders-" + g_web_shader_cache_id + ".bin";
++}
++std::string WebShaderCacheTempPath() {
++    return WebShaderCachePath() + ".tmp";
++}
++constexpr std::array<char, 8> WEB_SHADER_CACHE_MAGIC{'G', 'B', '3', 'D', 'S', 'S', 'C', '1'};
++constexpr std::array<char, 8> WEB_SHADER_CACHE_V2_MAGIC{'G', 'B', '3', 'D', 'S', 'S', 'C', '2'};
++constexpr std::size_t WEB_SHADER_CACHE_MAX_BYTES = 12 * 1024 * 1024; // unique source bytes
++constexpr std::size_t WEB_SHADER_CACHE_MAX_ENTRIES = 768;
++constexpr std::size_t WEB_SHADER_CACHE_MAX_SOURCE_BYTES = 256 * 1024;
++// Without KHR_parallel_shader_compile a link blocks the calling thread, so only a few programs are
++// warmed up. With it, every cached program is warmed up in small time-boxed batches.
++constexpr std::size_t WEB_SHADER_CACHE_SYNC_WARMUP = 4;
++constexpr std::size_t WEB_SHADER_WARMUP_MAX_INFLIGHT = 2;
++constexpr std::size_t WEB_SHADER_WARMUP_SUBMITS_PER_PUMP = 2;
++constexpr std::chrono::milliseconds WEB_SHADER_WARMUP_PUMP_INTERVAL{16};
++constexpr std::chrono::milliseconds WEB_SHADER_WARMUP_PUMP_BUDGET{2};
++
++struct WebShaderSource {
++    GLenum type;
++    std::string source;
++};
++
++struct WebShaderProgramSource {
++    std::string vertex;
++    std::string fragment;
++    std::string key;
++};
++
++std::unordered_map<GLuint, WebShaderSource> web_shader_sources;
++std::unordered_map<GLuint, WebShaderProgramSource> web_pending_program_sources;
++std::unordered_map<std::string, GLuint> web_preloaded_programs;
++std::unordered_set<std::string> web_saved_programs;
++struct WebWarmupInflight {
++    std::string key;
++    GLuint program;
++    std::size_t vertex_bytes = 0;
++    std::size_t fragment_bytes = 0;
++};
++std::deque<WebShaderProgramSource> web_warmup_queue;
++std::unordered_set<std::string> web_warmup_queued_keys;
++std::vector<WebWarmupInflight> web_warmup_inflight;
++std::chrono::steady_clock::time_point web_warmup_last_pump{};
++std::size_t web_warmup_total = 0;
++std::size_t web_warmup_failed = 0;
++std::vector<WebShaderProgramSource> web_shader_cache_entries;
++std::size_t web_shader_cache_bytes = WEB_SHADER_CACHE_MAGIC.size();
++bool web_shader_cache_loaded = false;
++bool web_shader_cache_initialized = false;
++// v2 file: source content -> its index among the file's source records.
++std::unordered_map<std::string, std::uint32_t> web_cache_source_index;
++std::uint32_t web_cache_source_count = 0;
++
++std::string MakeWebShaderProgramKey(std::string_view vertex, std::string_view fragment) {
++    std::string key;
++    const auto append = [&key](std::string_view source) {
++        const std::uint64_t length = source.size();
++        key.append(reinterpret_cast<const char*>(&length), sizeof(length));
++        key.append(source);
++    };
++    append(vertex);
++    append(fragment);
++    return key;
++}
++
++bool GetWebShaderProgramSource(std::span<const GLuint> shaders, WebShaderProgramSource& source) {
++    source.vertex.clear();
++    source.fragment.clear();
++    for (const GLuint shader : shaders) {
++        const auto it = web_shader_sources.find(shader);
++        if (it == web_shader_sources.end()) {
++            continue;
++        }
++        if (it->second.type == GL_VERTEX_SHADER) {
++            source.vertex = it->second.source;
++        } else if (it->second.type == GL_FRAGMENT_SHADER) {
++            source.fragment = it->second.source;
++        }
++    }
++    if (source.vertex.empty() || source.fragment.empty()) {
++        return false;
++    }
++    source.key = MakeWebShaderProgramKey(source.vertex, source.fragment);
++    return true;
++}
++
++// v2 records: 'S' + u32 size + bytes (a source; its index is its position among 'S' records),
++// 'P' + u32 vertex index + u32 fragment index (a program).
++std::uint32_t WriteWebShaderSource(std::ofstream& file, const std::string& source) {
++    if (const auto it = web_cache_source_index.find(source); it != web_cache_source_index.end()) {
++        return it->second;
++    }
++    const char type = 'S';
++    const auto size = static_cast<std::uint32_t>(source.size());
++    file.write(&type, 1);
++    file.write(reinterpret_cast<const char*>(&size), sizeof(size));
++    file.write(source.data(), static_cast<std::streamsize>(source.size()));
++    web_shader_cache_bytes += 1 + sizeof(size) + source.size();
++    const std::uint32_t index = web_cache_source_count++;
++    web_cache_source_index.emplace(source, index);
++    return index;
++}
++
++void WriteWebShaderCacheEntry(std::ofstream& file, const WebShaderProgramSource& entry) {
++    const std::uint32_t vertex = WriteWebShaderSource(file, entry.vertex);
++    const std::uint32_t fragment = WriteWebShaderSource(file, entry.fragment);
++    const char type = 'P';
++    file.write(&type, 1);
++    file.write(reinterpret_cast<const char*>(&vertex), sizeof(vertex));
++    file.write(reinterpret_cast<const char*>(&fragment), sizeof(fragment));
++    web_shader_cache_bytes += 1 + 2 * sizeof(std::uint32_t);
++}
++
++void ResetWebShaderCacheFileState() {
++    web_cache_source_index.clear();
++    web_cache_source_count = 0;
++    web_shader_cache_bytes = WEB_SHADER_CACHE_V2_MAGIC.size();
++}
++
++void RewriteWebShaderCache() {
++    std::ofstream file(WebShaderCacheTempPath(), std::ios::binary | std::ios::trunc);
++    if (!file) {
++        LOG_WARNING(Render_OpenGL, "Cannot write web shader cache");
++        return;
++    }
++    ResetWebShaderCacheFileState();
++    file.write(WEB_SHADER_CACHE_V2_MAGIC.data(), WEB_SHADER_CACHE_V2_MAGIC.size());
++    for (const auto& entry : web_shader_cache_entries) {
++        WriteWebShaderCacheEntry(file, entry);
++    }
++    file.close();
++    if (!file || std::rename(WebShaderCacheTempPath().c_str(), WebShaderCachePath().c_str()) != 0) {
++        LOG_WARNING(Render_OpenGL, "Cannot replace web shader cache");
++        web_shader_cache_initialized = false;
++        return;
++    }
++    web_shader_cache_initialized = true;
++}
++
++void SaveWebShaderProgram(const WebShaderProgramSource& entry) {
++    if (!web_shader_cache_loaded && g_web_shader_mode == 1) {
++        LoadWebShaderProgramCache();
++    }
++    if (entry.vertex.size() > WEB_SHADER_CACHE_MAX_SOURCE_BYTES ||
++        entry.fragment.size() > WEB_SHADER_CACHE_MAX_SOURCE_BYTES ||
++        web_saved_programs.contains(entry.key)) {
++        return;
++    }
++
++    std::size_t added = 1 + 2 * sizeof(std::uint32_t);
++    for (const std::string* source : {&entry.vertex, &entry.fragment}) {
++        if (!web_cache_source_index.contains(*source)) {
++            added += 1 + sizeof(std::uint32_t) + source->size();
++        }
++    }
++    if (web_shader_cache_entries.size() >= WEB_SHADER_CACHE_MAX_ENTRIES ||
++        web_shader_cache_bytes + added > WEB_SHADER_CACHE_MAX_BYTES) {
++        // Full: drop the oldest eighth (and the sources only they used) in one rewrite.
++        const std::size_t drop = std::max<std::size_t>(1, web_shader_cache_entries.size() / 8);
++        for (std::size_t i = 0; i < drop && !web_shader_cache_entries.empty(); i++) {
++            web_saved_programs.erase(web_shader_cache_entries.front().key);
++            web_shader_cache_entries.erase(web_shader_cache_entries.begin());
++        }
++        web_shader_cache_entries.push_back(entry);
++        web_saved_programs.insert(entry.key);
++        RewriteWebShaderCache();
++        return;
++    }
++
++    if (!web_shader_cache_initialized) {
++        web_shader_cache_entries.push_back(entry);
++        web_saved_programs.insert(entry.key);
++        RewriteWebShaderCache();
++        return;
++    }
++    std::ofstream file(WebShaderCachePath(), std::ios::binary | std::ios::app);
++    if (!file) {
++        LOG_WARNING(Render_OpenGL, "Cannot open web shader cache for writing");
++        return;
++    }
++    WriteWebShaderCacheEntry(file, entry);
++    if (!file) {
++        LOG_WARNING(Render_OpenGL, "Failed to write web shader cache entry");
++        // The file may now end in a partial record: rewrite it whole next time.
++        web_shader_cache_initialized = false;
++    }
++    web_shader_cache_entries.push_back(entry);
++    web_saved_programs.insert(entry.key);
++}
 +
 +void LogAttachedShaderErrors(GLuint program_id, const std::string& debug_name) {
 +    std::array<GLuint, 4> attached{};
@@ -981,9 +2092,49 @@ index 8f02213..49882e0 100644
 +    }
 +    glUseProgram(static_cast<GLuint>(prev_program));
 +}
++
++// Warm-up programs already validated and bound: their first game draw needs no FinalizeProgram
++// (status and uniform queries that wait on the browser's GPU process, 5-15 ms per program).
++std::unordered_set<GLuint> web_ready_programs;
++// Every program linked or warmed this session by its sources: different emulator configurations
++// often generate the same GLSL, and linking it again costs as much as a brand-new program.
++std::unordered_map<std::string, GLuint> web_linked_programs;
++std::unordered_set<GLuint> web_finalized_programs;
++std::size_t web_reused_programs = 0;
++
++bool SubmitWebWarmupProgram(const WebShaderProgramSource& entry);
 +} // Anonymous namespace
 +
++int g_web_prime = 1;
++
++bool TakeWebProgramReady(GLuint program_id) {
++    return web_ready_programs.erase(program_id) != 0;
++}
++
 +GLuint LoadProgramDeferred(std::span<const GLuint> shaders) {
++    WebShaderProgramSource source;
++    if (GetWebShaderProgramSource(shaders, source)) {
++        if (const auto linked = web_linked_programs.find(source.key);
++            linked != web_linked_programs.end()) {
++            // Same sources as a program another configuration already uses: share it (program
++            // handles are never reused by Emscripten, so the extra delete at shutdown is a no-op).
++            web_reused_programs++;
++            if (web_finalized_programs.contains(linked->second)) {
++                web_ready_programs.insert(linked->second);
++            }
++            return linked->second;
++        }
++        const auto preloaded = web_preloaded_programs.find(source.key);
++        if (preloaded != web_preloaded_programs.end()) {
++            const GLuint program_id = preloaded->second;
++            web_preloaded_programs.erase(preloaded);
++            web_linked_programs.emplace(source.key, program_id);
++            return program_id;
++        }
++        // Requested before the warm-up reached it: this link replaces the queued one.
++        web_warmup_queued_keys.erase(source.key);
++    }
++
 +    const GLuint program_id = glCreateProgram();
 +    for (GLuint shader : shaders) {
 +        if (shader != 0) {
@@ -991,7 +2142,228 @@ index 8f02213..49882e0 100644
 +        }
 +    }
 +    glLinkProgram(program_id);
++    if (!source.key.empty()) {
++        web_linked_programs.emplace(source.key, program_id);
++        web_pending_program_sources.insert_or_assign(program_id, std::move(source));
++    }
 +    return program_id;
++}
++
++namespace {
++// Reads the v1 list (both sources per program) and rewrites it as v2.
++void LoadWebShaderCacheV1() {
++    std::ifstream file(WEB_SHADER_CACHE_V1_PATH, std::ios::binary);
++    if (!file) {
++        return;
++    }
++
++    std::array<char, WEB_SHADER_CACHE_MAGIC.size()> magic{};
++    file.read(magic.data(), magic.size());
++    if (!file || magic != WEB_SHADER_CACHE_MAGIC) {
++        LOG_WARNING(Render_OpenGL, "Ignoring invalid web shader cache header");
++        web_shader_cache_initialized = false;
++        return;
++    }
++    web_shader_cache_initialized = true;
++    web_shader_cache_bytes = WEB_SHADER_CACHE_MAGIC.size();
++
++    bool rewrite_cache = false;
++    while (file && web_shader_cache_bytes < WEB_SHADER_CACHE_MAX_BYTES) {
++        std::uint32_t vertex_size = 0;
++        std::uint32_t fragment_size = 0;
++        file.read(reinterpret_cast<char*>(&vertex_size), sizeof(vertex_size));
++        if (file.gcount() == 0 && file.eof()) {
++            break;
++        }
++        if (file.gcount() != sizeof(vertex_size)) {
++            rewrite_cache = true;
++            break;
++        }
++        file.read(reinterpret_cast<char*>(&fragment_size), sizeof(fragment_size));
++        if (!file || vertex_size == 0 || fragment_size == 0 ||
++            vertex_size > WEB_SHADER_CACHE_MAX_SOURCE_BYTES ||
++            fragment_size > WEB_SHADER_CACHE_MAX_SOURCE_BYTES ||
++            web_shader_cache_bytes + 2 * sizeof(std::uint32_t) + vertex_size + fragment_size >
++                WEB_SHADER_CACHE_MAX_BYTES) {
++            LOG_WARNING(Render_OpenGL, "Ignoring invalid or truncated web shader cache entry");
++            rewrite_cache = true;
++            break;
++        }
++
++        WebShaderProgramSource entry;
++        entry.vertex.resize(vertex_size);
++        entry.fragment.resize(fragment_size);
++        file.read(entry.vertex.data(), vertex_size);
++        file.read(entry.fragment.data(), fragment_size);
++        if (!file) {
++            LOG_WARNING(Render_OpenGL, "Ignoring truncated web shader cache entry");
++            rewrite_cache = true;
++            break;
++        }
++        entry.key = MakeWebShaderProgramKey(entry.vertex, entry.fragment);
++
++        const auto duplicate = std::find_if(
++            web_shader_cache_entries.begin(), web_shader_cache_entries.end(),
++            [&entry](const WebShaderProgramSource& saved) { return saved.key == entry.key; });
++        if (duplicate != web_shader_cache_entries.end()) {
++            web_shader_cache_bytes -= 2 * sizeof(u32) + duplicate->vertex.size() +
++                                      duplicate->fragment.size();
++            web_shader_cache_entries.erase(duplicate);
++        } else {
++            web_saved_programs.insert(entry.key);
++        }
++        web_shader_cache_bytes += 2 * sizeof(u32) + entry.vertex.size() + entry.fragment.size();
++        web_shader_cache_entries.push_back(std::move(entry));
++        if (web_shader_cache_entries.size() > WEB_SHADER_CACHE_MAX_ENTRIES) {
++            web_saved_programs.erase(web_shader_cache_entries.front().key);
++            web_shader_cache_bytes -= 2 * sizeof(u32) +
++                                      web_shader_cache_entries.front().vertex.size() +
++                                      web_shader_cache_entries.front().fragment.size();
++            web_shader_cache_entries.erase(web_shader_cache_entries.begin());
++        }
++    }
++    if (web_shader_cache_bytes >= WEB_SHADER_CACHE_MAX_BYTES && file.peek() != EOF) {
++        rewrite_cache = true;
++    }
++    (void)rewrite_cache;
++    file.close();
++    // Migrate to v2 (sources stored once) and drop the v1 file.
++    if (!web_shader_cache_entries.empty()) {
++        RewriteWebShaderCache();
++    }
++    if (web_shader_cache_initialized) {
++        std::remove(WEB_SHADER_CACHE_V1_PATH);
++        LOG_INFO(Render_OpenGL, "Web shader cache migrated to v2: {} programs, {} KB",
++                 web_shader_cache_entries.size(), web_shader_cache_bytes / 1024);
++    }
++
++}
++
++// Reads the v2 list. Returns false if there is no v2 file yet.
++bool LoadWebShaderCacheV2(const std::string& path) {
++    std::ifstream file(path, std::ios::binary);
++    if (!file) {
++        return false;
++    }
++    std::array<char, WEB_SHADER_CACHE_V2_MAGIC.size()> magic{};
++    file.read(magic.data(), magic.size());
++    if (!file || magic != WEB_SHADER_CACHE_V2_MAGIC) {
++        LOG_WARNING(Render_OpenGL, "Ignoring invalid web shader cache header");
++        web_shader_cache_initialized = false;
++        return true;
++    }
++    std::vector<std::string> sources;
++    bool rewrite_cache = false;
++    for (;;) {
++        char type = 0;
++        file.read(&type, 1);
++        if (file.gcount() == 0 && file.eof()) {
++            break;
++        }
++        if (type == 'S') {
++            std::uint32_t size = 0;
++            file.read(reinterpret_cast<char*>(&size), sizeof(size));
++            if (!file || size == 0 || size > WEB_SHADER_CACHE_MAX_SOURCE_BYTES) {
++                rewrite_cache = true;
++                break;
++            }
++            std::string source(size, '\0');
++            file.read(source.data(), size);
++            if (!file) {
++                rewrite_cache = true;
++                break;
++            }
++            sources.push_back(std::move(source));
++        } else if (type == 'P') {
++            std::array<std::uint32_t, 2> index{};
++            file.read(reinterpret_cast<char*>(index.data()), sizeof(index));
++            if (!file || index[0] >= sources.size() || index[1] >= sources.size()) {
++                rewrite_cache = true;
++                break;
++            }
++            WebShaderProgramSource entry;
++            entry.vertex = sources[index[0]];
++            entry.fragment = sources[index[1]];
++            entry.key = MakeWebShaderProgramKey(entry.vertex, entry.fragment);
++            if (web_saved_programs.insert(entry.key).second) {
++                web_shader_cache_entries.push_back(std::move(entry));
++            }
++        } else {
++            rewrite_cache = true;
++            break;
++        }
++    }
++    if (rewrite_cache) {
++        LOG_WARNING(Render_OpenGL, "Ignoring truncated web shader cache entry");
++    }
++    while (web_shader_cache_entries.size() > WEB_SHADER_CACHE_MAX_ENTRIES) {
++        web_saved_programs.erase(web_shader_cache_entries.front().key);
++        web_shader_cache_entries.erase(web_shader_cache_entries.begin());
++        rewrite_cache = true;
++    }
++    file.close();
++    if (rewrite_cache) {
++        RewriteWebShaderCache();
++        return true;
++    }
++    // Rebuild the append state (source indices, size) exactly as the file has it.
++    ResetWebShaderCacheFileState();
++    for (const auto& source : sources) {
++        web_cache_source_index.emplace(source, web_cache_source_count++);
++        web_shader_cache_bytes += 1 + sizeof(std::uint32_t) + source.size();
++    }
++    web_shader_cache_bytes += web_shader_cache_entries.size() * (1 + 2 * sizeof(std::uint32_t));
++    web_shader_cache_initialized = true;
++    return true;
++}
++} // Anonymous namespace
++
++void LoadWebShaderProgramCache() {
++    if (web_shader_cache_loaded || g_web_shader_mode != 1) {
++        return;
++    }
++    web_shader_cache_loaded = true;
++    if (!LoadWebShaderCacheV2(WebShaderCachePath())) {
++        if (!g_web_shader_cache_id.empty() && LoadWebShaderCacheV2(WEB_SHADER_CACHE_SHARED_V2_PATH)) {
++            // Shared v2 list of an earlier build: move it to this game's list.
++            RewriteWebShaderCache();
++            if (web_shader_cache_initialized) {
++                std::remove(WEB_SHADER_CACHE_SHARED_V2_PATH);
++            }
++        } else {
++            LoadWebShaderCacheV1();
++        }
++    }
++
++    const bool parallel_compile = HasParallelShaderCompile();
++    // Newest first: the programs seen most recently are the most likely to be needed again.
++    // Without parallel compile, the newest few link synchronously right away (the game is about
++    // to need them) and the rest are queued for the spaced-out pump.
++    std::size_t sync_left = parallel_compile ? 0 : WEB_SHADER_CACHE_SYNC_WARMUP;
++    for (std::size_t i = web_shader_cache_entries.size(); i > 0; --i) {
++        const auto& entry = web_shader_cache_entries[i - 1];
++        if (sync_left > 0) {
++            sync_left--;
++            if (SubmitWebWarmupProgram(entry)) {
++                web_warmup_total++;
++            } else {
++                web_warmup_failed++;
++            }
++        } else if (web_warmup_queued_keys.insert(entry.key).second) {
++            web_warmup_queue.push_back(entry);
++            web_warmup_total++;
++        }
++    }
++    if (web_warmup_total > 0) {
++        LOG_INFO(Render_OpenGL, "Warming up {} previously seen web shader programs ({})",
++                 web_warmup_total, parallel_compile ? "batched" : "one at a time");
++    }
++}
++
++bool WebUsesIntegerVertexInputs() {
++    // --int-attribs=0|1 (g_web_int_attribs) overrides the Direct3D detection.
++    static const bool d3d = g_web_int_attribs >= 0 ? g_web_int_attribs != 0 : gb3ds_webgl_is_d3d() != 0;
++    return d3d;
 +}
 +
 +bool HasParallelShaderCompile() {
@@ -1013,6 +2385,7 @@ index 8f02213..49882e0 100644
 +    GLint result = GL_FALSE;
 +    glGetProgramiv(program_id, GL_LINK_STATUS, &result);
 +    if (result != GL_TRUE) {
++        web_pending_program_sources.erase(program_id);
 +        GLint length = 0;
 +        glGetProgramiv(program_id, GL_INFO_LOG_LENGTH, &length);
 +        std::vector<char> log(std::max<GLint>(length, 1));
@@ -1021,8 +2394,129 @@ index 8f02213..49882e0 100644
 +        LogAttachedShaderErrors(program_id, debug_name);
 +        return false;
 +    }
++    if (const auto source = web_pending_program_sources.find(program_id);
++        source != web_pending_program_sources.end()) {
++        SaveWebShaderProgram(source->second);
++        web_pending_program_sources.erase(source);
++    }
 +    BindWebProgramResources(program_id);
++    web_finalized_programs.insert(program_id);
 +    return true;
++}
++
++namespace {
++bool SubmitWebWarmupProgram(const WebShaderProgramSource& entry) {
++    const GLuint vertex = LoadShader(entry.vertex, GL_VERTEX_SHADER, "web shader cache");
++    const GLuint fragment = LoadShader(entry.fragment, GL_FRAGMENT_SHADER, "web shader cache");
++    web_shader_sources.erase(vertex);
++    web_shader_sources.erase(fragment);
++    if (vertex == 0 || fragment == 0) {
++        if (vertex != 0) {
++            glDeleteShader(vertex);
++        }
++        if (fragment != 0) {
++            glDeleteShader(fragment);
++        }
++        return false;
++    }
++    const GLuint program_id = glCreateProgram();
++    glAttachShader(program_id, vertex);
++    glAttachShader(program_id, fragment);
++    glLinkProgram(program_id);
++    // Deletion is deferred by GL until the program itself is deleted.
++    glDeleteShader(vertex);
++    glDeleteShader(fragment);
++    web_preloaded_programs.insert_or_assign(entry.key, program_id);
++    web_warmup_inflight.push_back({entry.key, program_id, entry.vertex.size(), entry.fragment.size()});
++    return true;
++}
++
++void ReapWebWarmupPrograms() {
++    for (auto it = web_warmup_inflight.begin(); it != web_warmup_inflight.end();) {
++        const auto preloaded = web_preloaded_programs.find(it->key);
++        if (preloaded == web_preloaded_programs.end() || preloaded->second != it->program) {
++            // A draw already took ownership of this program; it validates the link itself.
++            it = web_warmup_inflight.erase(it);
++            continue;
++        }
++        if (!IsProgramLinkDone(it->program)) {
++            ++it;
++            continue;
++        }
++        GLint result = GL_FALSE;
++        glGetProgramiv(it->program, GL_LINK_STATUS, &result);
++        if (result != GL_TRUE) {
++            GLint length = 0;
++            glGetProgramiv(it->program, GL_INFO_LOG_LENGTH, &length);
++            std::vector<char> log(std::max<GLint>(length, 1));
++            glGetProgramInfoLog(it->program, length, nullptr, log.data());
++            LOG_ERROR(Render_OpenGL, "Error linking cached web shader program ({} + {} bytes, GL error {:#x}):\n{}", it->vertex_bytes, it->fragment_bytes, glGetError(), log.data());
++            LogAttachedShaderErrors(it->program, "web shader cache");
++            glDeleteProgram(it->program);
++            web_preloaded_programs.erase(preloaded);
++            web_warmup_failed++;
++        } else {
++            if (g_web_prime) {
++                BindWebProgramResources(it->program);
++                web_ready_programs.insert(it->program);
++                web_finalized_programs.insert(it->program);
++            }
++        }
++        it = web_warmup_inflight.erase(it);
++    }
++}
++} // Anonymous namespace
++
++int g_web_shader_compiling = 0;
++
++WebShaderStats GetWebShaderStats() {
++    const auto left = web_warmup_queue.size() + web_warmup_inflight.size();
++    const int total = static_cast<int>(web_warmup_total);
++    return {total, total - static_cast<int>(std::min<std::size_t>(left, web_warmup_total)),
++            g_web_shader_compiling};
++}
++
++void PumpWebShaderWarmup(bool game_links_pending) {
++    if (web_warmup_queue.empty() && web_warmup_inflight.empty()) {
++        return;
++    }
++    // Without KHR_parallel_shader_compile every link blocks: one link per ~3 frames, so warm-up
++    // costs a few short stalls while the game boots instead of every known program stalling the
++    // game at its first use.
++    const bool parallel = HasParallelShaderCompile();
++    using Clock = std::chrono::steady_clock;
++    const auto start = Clock::now();
++    if (start - web_warmup_last_pump <
++        (parallel ? WEB_SHADER_WARMUP_PUMP_INTERVAL : 3 * WEB_SHADER_WARMUP_PUMP_INTERVAL)) {
++        return;
++    }
++    web_warmup_last_pump = start;
++
++    ReapWebWarmupPrograms();
++
++    std::size_t submitted = 0;
++    const std::size_t max_inflight = parallel ? WEB_SHADER_WARMUP_MAX_INFLIGHT : 1;
++    const std::size_t max_submits = parallel ? WEB_SHADER_WARMUP_SUBMITS_PER_PUMP : 1;
++    while (!game_links_pending && !web_warmup_queue.empty() && web_warmup_inflight.size() < max_inflight &&
++           submitted < max_submits &&
++           Clock::now() - start < WEB_SHADER_WARMUP_PUMP_BUDGET) {
++        WebShaderProgramSource entry = std::move(web_warmup_queue.front());
++        web_warmup_queue.pop_front();
++        if (web_warmup_queued_keys.erase(entry.key) == 0 ||
++            web_preloaded_programs.contains(entry.key)) {
++            continue;
++        }
++        if (!SubmitWebWarmupProgram(entry)) {
++            web_warmup_failed++;
++            continue;
++        }
++        submitted++;
++    }
++
++    if (web_warmup_queue.empty() && web_warmup_inflight.empty()) {
++        LOG_INFO(Render_OpenGL, "Web shader warm-up finished: {} queued, {} failed, {} shared so far",
++                 web_warmup_total, web_warmup_failed, web_reused_programs);
++    }
 +}
 +#endif
 +
@@ -1031,6 +2525,7 @@ index 8f02213..49882e0 100644
 +    if (type == GL_GEOMETRY_SHADER) {
 +        return 0;
 +    }
++    const std::string original_source(source);
 +    std::string preamble = "#version 300 es\n#define fma(a, b, c) ((a) * (b) + (c))\n";
 +    if (type == GL_FRAGMENT_SHADER) {
 +        preamble += "precision highp float;\nprecision highp int;\n";
@@ -1110,7 +2605,7 @@ index 8f02213..49882e0 100644
      std::string preamble;
      if (GLES) {
          preamble = R"(#version 320 es
-@@ -29,6 +225,7 @@ GLuint LoadShader(std::string_view source, GLenum type, const std::string& debug
+@@ -29,6 +834,7 @@ GLuint LoadShader(std::string_view source, GLenum type, const std::string& debug
      } else {
          preamble = "#version 430 core\n";
      }
@@ -1118,8 +2613,11 @@ index 8f02213..49882e0 100644
  
      std::string_view debug_type;
      switch (type) {
-@@ -59,6 +256,13 @@ GLuint LoadShader(std::string_view source, GLenum type, const std::string& debug
+@@ -57,8 +863,16 @@ GLuint LoadShader(std::string_view source, GLenum type, const std::string& debug
+     }
+ 
      glShaderSource(shader_id, static_cast<GLsizei>(src_arr.size()), src_arr.data(), lengths.data());
++    web_shader_sources.insert_or_assign(shader_id, WebShaderSource{type, original_source});
      LOG_DEBUG(Render_OpenGL, "Compiling {} shader {}...", debug_type, debug_name);
      glCompileShader(shader_id);
 +#ifdef __EMSCRIPTEN__
@@ -1132,7 +2630,7 @@ index 8f02213..49882e0 100644
  
      GLint result = GL_FALSE;
      GLint info_log_length;
-@@ -96,11 +300,15 @@ GLuint LoadProgram(bool separable_program, std::span<const GLuint> shaders,
+@@ -96,11 +910,15 @@ GLuint LoadProgram(bool separable_program, std::span<const GLuint> shaders,
          }
      }
  
@@ -1148,13 +2646,17 @@ index 8f02213..49882e0 100644
      glLinkProgram(program_id);
  
      // Check the program
-@@ -122,6 +330,14 @@ GLuint LoadProgram(bool separable_program, std::span<const GLuint> shaders,
+@@ -122,6 +940,18 @@ GLuint LoadProgram(bool separable_program, std::span<const GLuint> shaders,
          LOG_ERROR(Render_OpenGL, "Error linking shader {}: No log produced.", debug_name);
      }
  
 +#ifdef __EMSCRIPTEN__
 +    if (result == GL_TRUE) {
 +        BindWebProgramResources(program_id);
++        WebShaderProgramSource source;
++        if (GetWebShaderProgramSource(shaders, source)) {
++            SaveWebShaderProgram(source);
++        }
 +    } else {
 +        LogAttachedShaderErrors(program_id, debug_name);
 +    }
@@ -1164,7 +2666,7 @@ index 8f02213..49882e0 100644
          if (shader != 0) {
              glDetachShader(program_id, shader);
 diff --git a/src/video_core/renderer_opengl/gl_shader_util.h b/src/video_core/renderer_opengl/gl_shader_util.h
-index ee67b93..d926059 100644
+index ee67b934b..544e3aafe 100644
 --- a/src/video_core/renderer_opengl/gl_shader_util.h
 +++ b/src/video_core/renderer_opengl/gl_shader_util.h
 @@ -5,6 +5,8 @@
@@ -1176,7 +2678,7 @@ index ee67b93..d926059 100644
  #include <glad/glad.h>
  
  namespace OpenGL {
-@@ -27,4 +29,21 @@ GLuint LoadShader(std::string_view source, GLenum type, const std::string& debug
+@@ -27,4 +29,56 @@ GLuint LoadShader(std::string_view source, GLenum type, const std::string& debug
  GLuint LoadProgram(bool separable_program, std::span<const GLuint> shaders,
                     const std::string& debug_name);
  
@@ -1184,11 +2686,46 @@ index ee67b93..d926059 100644
 +/// 1 = asynchronous shader compilation (default on web), 0 = synchronous.
 +extern int g_web_shader_mode;
 +
++/// Whether the browser's WebGL runs on Direct3D (ANGLE's D3D11/D3D9 backends on Windows). There,
++/// integer vertex attributes read by float shader inputs make ANGLE recompile the vertex shader
++/// synchronously at draw time (~0.7 s per program on slow PCs), so integer formats get integer
++/// shader inputs instead (glVertexAttribIPointer), as the Vulkan backend does.
++bool WebUsesIntegerVertexInputs();
++
 +/// Starts linking a program without any blocking status query (KHR_parallel_shader_compile).
 +GLuint LoadProgramDeferred(std::span<const GLuint> shaders);
 +
++/// Reads the persisted web shader cache and queues its programs for batched warm-up.
++void LoadWebShaderProgramCache();
++
++/// Submits a time-boxed batch of queued warm-up links and validates finished ones. Cheap when
++/// idle; call from the GL thread (e.g. once per draw). While game shaders are linking, no new
++/// warm-up links are submitted so the game's own shaders get the compiler first.
++void PumpWebShaderWarmup(bool game_links_pending = false);
++
 +/// Whether the context exposes KHR_parallel_shader_compile (enables it on first call).
 +bool HasParallelShaderCompile();
++
++/// True (once) if a program handed out by LoadProgramDeferred was already validated and bound by
++/// the warm-up, so the caller can use it without FinalizeProgram.
++bool TakeWebProgramReady(GLuint program_id);
++
++/// 1 (default): warmed-up programs are validated and bound during the warm-up (--prime=0: at first use).
++extern int g_web_prime;
++
++/// Names this game's shader list (/gaemboy/3ds/saves/web-shaders-<id>.bin); set by the frontend
++/// (--shader-cache-id=) before the renderer starts. Empty: one shared list.
++extern std::string g_web_shader_cache_id;
++
++/// Progress for the page's status line: warm-up programs in total and done, and game programs
++/// currently linking (set by the shader manager).
++struct WebShaderStats {
++    int warmup_total;
++    int warmup_done;
++    int compiling;
++};
++WebShaderStats GetWebShaderStats();
++extern int g_web_shader_compiling;
 +
 +/// Non-blocking check whether a deferred link has finished.
 +bool IsProgramLinkDone(GLuint program_id);
@@ -1199,7 +2736,7 @@ index ee67b93..d926059 100644
 +
  } // namespace OpenGL
 diff --git a/src/video_core/renderer_opengl/gl_state.cpp b/src/video_core/renderer_opengl/gl_state.cpp
-index 4f41499..f8124ce 100644
+index 4f414990f..f8124ced6 100644
 --- a/src/video_core/renderer_opengl/gl_state.cpp
 +++ b/src/video_core/renderer_opengl/gl_state.cpp
 @@ -172,6 +172,7 @@ void OpenGLState::Apply() const {
@@ -1300,7 +2837,7 @@ index 4f41499..f8124ce 100644
          glBindRenderbuffer(GL_RENDERBUFFER, renderbuffer);
      }
 diff --git a/src/video_core/renderer_opengl/gl_stream_buffer.cpp b/src/video_core/renderer_opengl/gl_stream_buffer.cpp
-index aac24a4..e466792 100644
+index aac24a42f..e46679259 100644
 --- a/src/video_core/renderer_opengl/gl_stream_buffer.cpp
 +++ b/src/video_core/renderer_opengl/gl_stream_buffer.cpp
 @@ -2,6 +2,7 @@
@@ -1423,7 +2960,7 @@ index aac24a4..e466792 100644
  
  } // namespace OpenGL
 diff --git a/src/video_core/renderer_opengl/gl_stream_buffer.h b/src/video_core/renderer_opengl/gl_stream_buffer.h
-index 8b3e29f..9594046 100644
+index 8b3e29f6b..959404641 100644
 --- a/src/video_core/renderer_opengl/gl_stream_buffer.h
 +++ b/src/video_core/renderer_opengl/gl_stream_buffer.h
 @@ -5,12 +5,19 @@
@@ -1459,7 +2996,7 @@ index 8b3e29f..9594046 100644
  
      GLintptr buffer_pos = 0;
 diff --git a/src/video_core/renderer_opengl/gl_texture_runtime.cpp b/src/video_core/renderer_opengl/gl_texture_runtime.cpp
-index 5ccfe01..6519e2e 100644
+index 5ccfe015a..6519e2e83 100644
 --- a/src/video_core/renderer_opengl/gl_texture_runtime.cpp
 +++ b/src/video_core/renderer_opengl/gl_texture_runtime.cpp
 @@ -97,12 +97,15 @@ static constexpr std::array<FormatTuple, 8> CUSTOM_TUPLES = {{
@@ -1583,7 +3120,7 @@ index 5ccfe01..6519e2e 100644
  }
  
 diff --git a/src/video_core/renderer_opengl/pica_to_gl.h b/src/video_core/renderer_opengl/pica_to_gl.h
-index 3b5d86e..641ff5c 100644
+index 3b5d86ea6..641ff5cd7 100644
 --- a/src/video_core/renderer_opengl/pica_to_gl.h
 +++ b/src/video_core/renderer_opengl/pica_to_gl.h
 @@ -53,13 +53,21 @@ inline GLenum TextureMinFilterMode(TextureFilter min, TextureFilter mip) {
@@ -1611,10 +3148,26 @@ index 3b5d86e..641ff5c 100644
          GL_REPEAT,          // WrapMode::Repeat3
      }};
 diff --git a/src/video_core/renderer_opengl/renderer_opengl.cpp b/src/video_core/renderer_opengl/renderer_opengl.cpp
-index 8244a83..9e440f5 100644
+index 8244a83fa..becd3e208 100644
 --- a/src/video_core/renderer_opengl/renderer_opengl.cpp
 +++ b/src/video_core/renderer_opengl/renderer_opengl.cpp
-@@ -158,6 +158,10 @@ void RendererOpenGL::SwapBuffers() {
+@@ -14,6 +14,7 @@
+ #include "video_core/renderer_opengl/gl_texture_mailbox.h"
+ #include "video_core/renderer_opengl/post_processing_opengl.h"
+ #include "video_core/renderer_opengl/renderer_opengl.h"
++#include "video_core/web_timing.h"
+ #include "video_core/shader/generator/glsl_shader_gen.h"
+ 
+ #include "video_core/host_shaders/opengl_present_anaglyph_frag.h"
+@@ -93,6 +94,7 @@ RendererOpenGL::~RendererOpenGL() {
+ }
+ 
+ void RendererOpenGL::SwapBuffers() {
++    WEB_TIMING_SCOPE(Present);
+     system.perf_stats->StartSwap();
+     // Maintain the rasterizer's state as a priority
+     OpenGLState prev_state = OpenGLState::GetCurState();
+@@ -158,6 +160,10 @@ void RendererOpenGL::SwapBuffers() {
  }
  
  void RendererOpenGL::LimitFramesAheadOfGpu() {
@@ -1626,7 +3179,7 @@ index 8244a83..9e440f5 100644
      glFlush();
      if (previous_game_frame_fence) {
 diff --git a/src/video_core/renderer_software/renderer_software.cpp b/src/video_core/renderer_software/renderer_software.cpp
-index 14aabca..d8d02b5 100644
+index 14aabca6a..d8d02b590 100644
 --- a/src/video_core/renderer_software/renderer_software.cpp
 +++ b/src/video_core/renderer_software/renderer_software.cpp
 @@ -45,7 +45,16 @@ void RendererSoftware::LoadFBToScreenInfo(int i, const Pica::ColorFill& color_fi
@@ -1648,7 +3201,7 @@ index 14aabca..d8d02b5 100644
      info.pixels.resize(info.width * info.height * 4);
  
 diff --git a/src/video_core/renderer_software/sw_rasterizer.cpp b/src/video_core/renderer_software/sw_rasterizer.cpp
-index 1e82f87..8d244c2 100644
+index 1e82f8766..8d244c2b7 100644
 --- a/src/video_core/renderer_software/sw_rasterizer.cpp
 +++ b/src/video_core/renderer_software/sw_rasterizer.cpp
 @@ -303,8 +303,7 @@ void RasterizerSoftware::ProcessTriangle(const Vertex& v0, const Vertex& v1, con
@@ -1695,7 +3248,7 @@ index 1e82f87..8d244c2 100644
  }
  
 diff --git a/src/video_core/shader/generator/glsl_fs_shader_gen.cpp b/src/video_core/shader/generator/glsl_fs_shader_gen.cpp
-index 972a248..b31a52d 100644
+index 972a248ec..b31a52da5 100644
 --- a/src/video_core/shader/generator/glsl_fs_shader_gen.cpp
 +++ b/src/video_core/shader/generator/glsl_fs_shader_gen.cpp
 @@ -42,13 +42,17 @@ static constexpr char fragment_shader_precision_OES[] = R"(
@@ -1781,899 +3334,188 @@ index 972a248..b31a52d 100644
      return entry.r + entry.g * delta;
  }
  
-diff --git a/src/video_core/renderer_opengl/gl_shader_manager.cpp b/src/video_core/renderer_opengl/gl_shader_manager.cpp
-index ef4159c..ed1d397 100644
---- a/src/video_core/renderer_opengl/gl_shader_manager.cpp
-+++ b/src/video_core/renderer_opengl/gl_shader_manager.cpp
-@@ -293,6 +293,9 @@ public:
-             .has_gl_nv_fragment_shader_barycentric = false,
-             .is_vulkan = false,
-         };
+diff --git a/src/video_core/shader/generator/glsl_shader_decompiler.cpp b/src/video_core/shader/generator/glsl_shader_decompiler.cpp
+index 784b73dc8..f2fec8909 100644
+--- a/src/video_core/shader/generator/glsl_shader_decompiler.cpp
++++ b/src/video_core/shader/generator/glsl_shader_decompiler.cpp
+@@ -15,6 +15,8 @@
+ 
+ namespace Pica::Shader::Generator::GLSL {
+ 
++bool g_jump_table_if_chain = false;
++
+ using nihstro::DestRegister;
+ using nihstro::Instruction;
+ using nihstro::OpCode;
+@@ -678,8 +680,10 @@ private:
+ 
+                 shader.AddLine("if ({}) {{", condition);
+                 ++shader.scope;
+-                shader.AddLine("{{ jmp_to = {}u; break; }}",
+-                               instr.flow_control.dest_offset.Value());
++                // With if-chain jump tables (see below) a jump restarts the loop; with the
++                // switch it leaves the switch so the loop dispatches again.
++                shader.AddLine("{{ jmp_to = {}u; {}; }}", instr.flow_control.dest_offset.Value(),
++                               g_jump_table_if_chain ? "continue" : "break");
+ 
+                 --shader.scope;
+                 shader.AddLine("}}");
+@@ -880,29 +884,57 @@ private:
+                 shader.AddLine("while (true) {{");
+                 ++shader.scope;
+ 
+-                shader.AddLine("switch (jmp_to) {{");
++                if (g_jump_table_if_chain) {
++                    // A chain of ifs rather than a switch: D3D's HLSL compiler (FXC, used by
++                    // ANGLE on Windows) fails with an internal error on large switch-in-loop jump
++                    // tables, which loses the WebGL context. Falling through to the next label sets
++                    // jmp_to to it; a jump sets jmp_to and restarts the loop; unknown labels end it.
++                    for (auto label : labels) {
++                        shader.AddLine("if (jmp_to == {}u) {{", label);
++                        ++shader.scope;
++
++                        auto next_it = labels.lower_bound(label + 1);
++                        u32 next_label = next_it == labels.end() ? subroutine.end : *next_it;
++
++                        u32 compile_end = CompileRange(label, next_label);
++                        if (compile_end > next_label && compile_end != PROGRAM_END) {
++                            // This happens only when there is a label inside a IF/LOOP block
++                            shader.AddLine("{{ jmp_to = {}u; continue; }}", compile_end);
++                            labels.emplace(compile_end);
++                        } else if (compile_end != PROGRAM_END) {
++                            shader.AddLine("jmp_to = {}u;", next_label);
++                        }
++
++                        --shader.scope;
++                        shader.AddLine("}}");
++                    }
+ 
+-                for (auto label : labels) {
+-                    shader.AddLine("case {}u: {{", label);
+-                    ++shader.scope;
++                    shader.AddLine("return false;");
++                } else {
++                    shader.AddLine("switch (jmp_to) {{");
+ 
+-                    auto next_it = labels.lower_bound(label + 1);
+-                    u32 next_label = next_it == labels.end() ? subroutine.end : *next_it;
++                    for (auto label : labels) {
++                        shader.AddLine("case {}u: {{", label);
++                        ++shader.scope;
+ 
+-                    u32 compile_end = CompileRange(label, next_label);
+-                    if (compile_end > next_label && compile_end != PROGRAM_END) {
+-                        // This happens only when there is a label inside a IF/LOOP block
+-                        shader.AddLine("{{ jmp_to = {}u; break; }}", compile_end);
+-                        labels.emplace(compile_end);
++                        auto next_it = labels.lower_bound(label + 1);
++                        u32 next_label = next_it == labels.end() ? subroutine.end : *next_it;
++
++                        u32 compile_end = CompileRange(label, next_label);
++                        if (compile_end > next_label && compile_end != PROGRAM_END) {
++                            // This happens only when there is a label inside a IF/LOOP block
++                            shader.AddLine("{{ jmp_to = {}u; break; }}", compile_end);
++                            labels.emplace(compile_end);
++                        }
++
++                        --shader.scope;
++                        shader.AddLine("}}");
+                     }
+ 
+-                    --shader.scope;
++                    shader.AddLine("default: return false;");
+                     shader.AddLine("}}");
+                 }
+ 
+-                shader.AddLine("default: return false;");
+-                shader.AddLine("}}");
+-
+                 --shader.scope;
+                 shader.AddLine("}}");
+ 
+diff --git a/src/video_core/shader/generator/glsl_shader_decompiler.h b/src/video_core/shader/generator/glsl_shader_decompiler.h
+index 6a743f5d3..f8298c3f8 100644
+--- a/src/video_core/shader/generator/glsl_shader_decompiler.h
++++ b/src/video_core/shader/generator/glsl_shader_decompiler.h
+@@ -12,6 +12,10 @@ namespace Pica::Shader::Generator::GLSL {
+ 
+ using RegGetter = std::function<std::string(u32)>;
+ 
++/// Emit jump tables as if-chains instead of switch statements (needed by ANGLE's Direct3D
++/// backend, whose HLSL compiler fails on large switch-in-loop jump tables). Default: switch.
++extern bool g_jump_table_if_chain;
++
+ std::string DecompileProgram(const Pica::ProgramCode& program_code,
+                              const Pica::SwizzleData& swizzle_data, u32 main_offset,
+                              const RegGetter& inputreg_getter, const RegGetter& outputreg_getter,
+diff --git a/src/video_core/shader/generator/glsl_shader_gen.cpp b/src/video_core/shader/generator/glsl_shader_gen.cpp
+index 19c82bf8c..5f958194a 100644
+--- a/src/video_core/shader/generator/glsl_shader_gen.cpp
++++ b/src/video_core/shader/generator/glsl_shader_gen.cpp
+@@ -313,6 +313,9 @@ std::string GenerateVertexShader(const ShaderSetup& setup, const PicaVSConfig& c
+             if (True(extra.load_flags[i] & AttribLoadFlags::ZeroW)) {
+                 out += fmt::format("vs_in_reg{0}.w = 0;\n", i);
+             }
++            if (True(extra.load_flags[i] & AttribLoadFlags::OneW)) {
++                out += fmt::format("vs_in_reg{0}.w = 1.0;\n", i);
++            }
+         }
+     }
+     for (u32 i = 0; i < config.state.num_outputs; ++i) {
+diff --git a/src/video_core/shader/generator/shader_gen.h b/src/video_core/shader/generator/shader_gen.h
+index afe6d094a..9feb66e84 100644
+--- a/src/video_core/shader/generator/shader_gen.h
++++ b/src/video_core/shader/generator/shader_gen.h
+@@ -40,6 +40,7 @@ enum class AttribLoadFlags : u32 {
+     Sint = 1 << 1,
+     Uint = 1 << 2,
+     ZeroW = 1 << 3,
++    OneW = 1 << 4, // read as 4 components, but the 4th is not part of the attribute
+ };
+ DECLARE_ENUM_FLAG_OPERATORS(AttribLoadFlags)
+ 
+diff --git a/src/video_core/web_timing.h b/src/video_core/web_timing.h
+new file mode 100644
+index 000000000..457bd2442
+--- /dev/null
++++ b/src/video_core/web_timing.h
+@@ -0,0 +1,39 @@
++// Copyright 2026 Citra Emulator Project / Azahar Emulator Project
++// Licensed under GPLv2 or any later version
++// Refer to the license.txt file included.
++
++#pragma once
++
++// Web build: wall time spent in parts of the emulated frame, read by the frontend.
 +#ifdef __EMSCRIPTEN__
-+        LoadWebShaderProgramCache();
++#include <optional>
++#include <emscripten.h>
++
++namespace VideoCore::WebTiming {
++// Draw: whole RasterizerOpenGL::Draw; DrawSetup: framebuffer, state and texture surfaces;
++// DrawBatch: shader, LUTs, uniforms, vertex upload and the GL draw; SwDraw: software vertex path.
++enum Part { GpuCommands, GpuTransfers, Present, Draw, DrawSetup, DrawBatch, SwDraw, Count };
++extern double ms[Count];
++extern int depth[Count];
++extern bool per_draw; // per-draw parts (Draw and after) only with --timing=2: a clock read costs
++
++struct Scope {
++    explicit Scope(Part p)
++        : part(p), outer(depth[p]++ == 0 && (p < Draw || per_draw)),
++          t0(outer ? emscripten_get_now() : 0) {}
++
++    ~Scope() {
++        depth[part]--;
++        if (outer) {
++            ms[part] += emscripten_get_now() - t0;
++        }
++    }
++    Part part;
++    bool outer;
++    double t0;
++};
++} // namespace VideoCore::WebTiming
++#define WEB_TIMING_SCOPE(part) ::VideoCore::WebTiming::Scope web_timing_scope_{::VideoCore::WebTiming::part}
++#else
++#define WEB_TIMING_SCOPE(part)
 +#endif
-     }
- 
-     struct ShaderTuple {
-diff --git a/src/video_core/renderer_opengl/gl_shader_util.cpp b/src/video_core/renderer_opengl/gl_shader_util.cpp
-index 49882e0..541e6cf 100644
---- a/src/video_core/renderer_opengl/gl_shader_util.cpp
-+++ b/src/video_core/renderer_opengl/gl_shader_util.cpp
-@@ -4,7 +4,12 @@
- 
- #include <algorithm>
- #include <array>
-+#include <cstdint>
-+#include <cstdio>
-+#include <fstream>
- #include <string>
-+#include <unordered_map>
-+#include <unordered_set>
- #include <vector>
- #include <glad/glad.h>
- #ifdef __EMSCRIPTEN__
-@@ -23,6 +28,162 @@ int g_web_shader_mode = 1;
- 
- namespace {
- constexpr GLenum GL_COMPLETION_STATUS_KHR = 0x91B1;
-+constexpr char WEB_SHADER_CACHE_PATH[] = "/gaemboy/3ds/saves/web-shader-cache-v1.bin";
-+constexpr char WEB_SHADER_CACHE_TEMP_PATH[] = "/gaemboy/3ds/saves/web-shader-cache-v1.tmp";
-+constexpr std::array<char, 8> WEB_SHADER_CACHE_MAGIC{'G', 'B', '3', 'D', 'S', 'S', 'C', '1'};
-+constexpr std::size_t WEB_SHADER_CACHE_MAX_BYTES = 4 * 1024 * 1024;
-+constexpr std::size_t WEB_SHADER_CACHE_MAX_ENTRIES = 256;
-+constexpr std::size_t WEB_SHADER_CACHE_MAX_SOURCE_BYTES = 256 * 1024;
-+constexpr std::size_t WEB_SHADER_CACHE_STARTUP_WARMUP = 24;
-+constexpr std::size_t WEB_SHADER_CACHE_SYNC_WARMUP = 4;
-+
-+struct WebShaderSource {
-+    GLenum type;
-+    std::string source;
-+};
-+
-+struct WebShaderProgramSource {
-+    std::string vertex;
-+    std::string fragment;
-+    std::string key;
-+};
-+
-+std::unordered_map<GLuint, WebShaderSource> web_shader_sources;
-+std::unordered_map<GLuint, WebShaderProgramSource> web_pending_program_sources;
-+std::unordered_map<std::string, GLuint> web_preloaded_programs;
-+std::unordered_set<std::string> web_saved_programs;
-+std::vector<WebShaderProgramSource> web_shader_cache_entries;
-+std::size_t web_shader_cache_bytes = WEB_SHADER_CACHE_MAGIC.size();
-+bool web_shader_cache_loaded = false;
-+bool web_shader_cache_initialized = false;
-+
-+std::string MakeWebShaderProgramKey(std::string_view vertex, std::string_view fragment) {
-+    std::string key;
-+    const auto append = [&key](std::string_view source) {
-+        const std::uint64_t length = source.size();
-+        key.append(reinterpret_cast<const char*>(&length), sizeof(length));
-+        key.append(source);
-+    };
-+    append(vertex);
-+    append(fragment);
-+    return key;
-+}
-+
-+bool GetWebShaderProgramSource(std::span<const GLuint> shaders, WebShaderProgramSource& source) {
-+    source.vertex.clear();
-+    source.fragment.clear();
-+    for (const GLuint shader : shaders) {
-+        const auto it = web_shader_sources.find(shader);
-+        if (it == web_shader_sources.end()) {
-+            continue;
-+        }
-+        if (it->second.type == GL_VERTEX_SHADER) {
-+            source.vertex = it->second.source;
-+        } else if (it->second.type == GL_FRAGMENT_SHADER) {
-+            source.fragment = it->second.source;
-+        }
-+    }
-+    if (source.vertex.empty() || source.fragment.empty()) {
-+        return false;
-+    }
-+    source.key = MakeWebShaderProgramKey(source.vertex, source.fragment);
-+    return true;
-+}
-+
-+void WriteWebShaderCacheEntry(std::ofstream& file, const WebShaderProgramSource& entry) {
-+    const auto vertex_size = static_cast<std::uint32_t>(entry.vertex.size());
-+    const auto fragment_size = static_cast<std::uint32_t>(entry.fragment.size());
-+    file.write(reinterpret_cast<const char*>(&vertex_size), sizeof(vertex_size));
-+    file.write(reinterpret_cast<const char*>(&fragment_size), sizeof(fragment_size));
-+    file.write(entry.vertex.data(), static_cast<std::streamsize>(entry.vertex.size()));
-+    file.write(entry.fragment.data(), static_cast<std::streamsize>(entry.fragment.size()));
-+}
-+
-+void RewriteWebShaderCache() {
-+    std::ofstream file(WEB_SHADER_CACHE_TEMP_PATH, std::ios::binary | std::ios::trunc);
-+    if (!file) {
-+        LOG_WARNING(Render_OpenGL, "Cannot write web shader cache");
-+        return;
-+    }
-+    file.write(WEB_SHADER_CACHE_MAGIC.data(), WEB_SHADER_CACHE_MAGIC.size());
-+    for (const auto& entry : web_shader_cache_entries) {
-+        WriteWebShaderCacheEntry(file, entry);
-+    }
-+    file.close();
-+    if (!file || std::rename(WEB_SHADER_CACHE_TEMP_PATH, WEB_SHADER_CACHE_PATH) != 0) {
-+        LOG_WARNING(Render_OpenGL, "Cannot replace web shader cache");
-+        return;
-+    }
-+    web_shader_cache_initialized = true;
-+    web_shader_cache_bytes = WEB_SHADER_CACHE_MAGIC.size();
-+    for (const auto& entry : web_shader_cache_entries) {
-+        web_shader_cache_bytes += 2 * sizeof(u32) + entry.vertex.size() + entry.fragment.size();
-+    }
-+}
-+
-+void SaveWebShaderProgram(const WebShaderProgramSource& entry) {
-+    if (!web_shader_cache_loaded && g_web_shader_mode == 1) {
-+        LoadWebShaderProgramCache();
-+    }
-+    if (entry.vertex.size() > WEB_SHADER_CACHE_MAX_SOURCE_BYTES ||
-+        entry.fragment.size() > WEB_SHADER_CACHE_MAX_SOURCE_BYTES ||
-+        web_saved_programs.contains(entry.key)) {
-+        return;
-+    }
-+
-+    const std::size_t entry_bytes =
-+        2 * sizeof(u32) + entry.vertex.size() + entry.fragment.size();
-+    if (entry_bytes + WEB_SHADER_CACHE_MAGIC.size() > WEB_SHADER_CACHE_MAX_BYTES) {
-+        return;
-+    }
-+
-+    const bool must_rewrite =
-+        web_shader_cache_bytes + entry_bytes > WEB_SHADER_CACHE_MAX_BYTES ||
-+        web_shader_cache_entries.size() >= WEB_SHADER_CACHE_MAX_ENTRIES;
-+    if (must_rewrite) {
-+        while (!web_shader_cache_entries.empty() &&
-+               (web_shader_cache_bytes + entry_bytes > WEB_SHADER_CACHE_MAX_BYTES ||
-+                web_shader_cache_entries.size() >= WEB_SHADER_CACHE_MAX_ENTRIES)) {
-+            web_saved_programs.erase(web_shader_cache_entries.front().key);
-+            web_shader_cache_bytes -= 2 * sizeof(u32) +
-+                                      web_shader_cache_entries.front().vertex.size() +
-+                                      web_shader_cache_entries.front().fragment.size();
-+            web_shader_cache_entries.erase(web_shader_cache_entries.begin());
-+        }
-+    }
-+
-+    if (must_rewrite) {
-+        web_shader_cache_entries.push_back(entry);
-+        web_saved_programs.insert(entry.key);
-+        RewriteWebShaderCache();
-+        return;
-+    }
-+
-+    std::ofstream file(WEB_SHADER_CACHE_PATH,
-+                       std::ios::binary |
-+                           (web_shader_cache_initialized ? std::ios::app : std::ios::trunc));
-+    if (!file) {
-+        LOG_WARNING(Render_OpenGL, "Cannot open web shader cache for writing");
-+        return;
-+    }
-+    if (!web_shader_cache_initialized) {
-+        file.write(WEB_SHADER_CACHE_MAGIC.data(), WEB_SHADER_CACHE_MAGIC.size());
-+        if (!file) {
-+            LOG_WARNING(Render_OpenGL, "Cannot open web shader cache for writing");
-+            return;
-+        }
-+        web_shader_cache_initialized = true;
-+        web_shader_cache_bytes = WEB_SHADER_CACHE_MAGIC.size();
-+    }
-+    WriteWebShaderCacheEntry(file, entry);
-+    if (!file) {
-+        LOG_WARNING(Render_OpenGL, "Failed to write web shader cache entry");
-+        return;
-+    }
-+    web_shader_cache_entries.push_back(entry);
-+    web_saved_programs.insert(entry.key);
-+    web_shader_cache_bytes += entry_bytes;
-+}
- 
- void LogAttachedShaderErrors(GLuint program_id, const std::string& debug_name) {
-     std::array<GLuint, 4> attached{};
-@@ -87,6 +248,16 @@ void BindWebProgramResources(GLuint program_id) {
- } // Anonymous namespace
- 
- GLuint LoadProgramDeferred(std::span<const GLuint> shaders) {
-+    WebShaderProgramSource source;
-+    if (GetWebShaderProgramSource(shaders, source)) {
-+        const auto preloaded = web_preloaded_programs.find(source.key);
-+        if (preloaded != web_preloaded_programs.end()) {
-+            const GLuint program_id = preloaded->second;
-+            web_preloaded_programs.erase(preloaded);
-+            return program_id;
-+        }
-+    }
-+
-     const GLuint program_id = glCreateProgram();
-     for (GLuint shader : shaders) {
-         if (shader != 0) {
-@@ -94,9 +265,126 @@ GLuint LoadProgramDeferred(std::span<const GLuint> shaders) {
-         }
-     }
-     glLinkProgram(program_id);
-+    if (!source.key.empty()) {
-+        web_pending_program_sources.insert_or_assign(program_id, std::move(source));
-+    }
-     return program_id;
- }
- 
-+void LoadWebShaderProgramCache() {
-+    if (web_shader_cache_loaded || g_web_shader_mode != 1) {
-+        return;
-+    }
-+    web_shader_cache_loaded = true;
-+
-+    std::ifstream file(WEB_SHADER_CACHE_PATH, std::ios::binary);
-+    if (!file) {
-+        return;
-+    }
-+
-+    std::array<char, WEB_SHADER_CACHE_MAGIC.size()> magic{};
-+    file.read(magic.data(), magic.size());
-+    if (!file || magic != WEB_SHADER_CACHE_MAGIC) {
-+        LOG_WARNING(Render_OpenGL, "Ignoring invalid web shader cache header");
-+        web_shader_cache_initialized = false;
-+        return;
-+    }
-+    web_shader_cache_initialized = true;
-+    web_shader_cache_bytes = WEB_SHADER_CACHE_MAGIC.size();
-+
-+    bool rewrite_cache = false;
-+    while (file && web_shader_cache_bytes < WEB_SHADER_CACHE_MAX_BYTES) {
-+        std::uint32_t vertex_size = 0;
-+        std::uint32_t fragment_size = 0;
-+        file.read(reinterpret_cast<char*>(&vertex_size), sizeof(vertex_size));
-+        if (file.gcount() == 0 && file.eof()) {
-+            break;
-+        }
-+        if (file.gcount() != sizeof(vertex_size)) {
-+            rewrite_cache = true;
-+            break;
-+        }
-+        file.read(reinterpret_cast<char*>(&fragment_size), sizeof(fragment_size));
-+        if (!file || vertex_size == 0 || fragment_size == 0 ||
-+            vertex_size > WEB_SHADER_CACHE_MAX_SOURCE_BYTES ||
-+            fragment_size > WEB_SHADER_CACHE_MAX_SOURCE_BYTES ||
-+            web_shader_cache_bytes + 2 * sizeof(std::uint32_t) + vertex_size + fragment_size >
-+                WEB_SHADER_CACHE_MAX_BYTES) {
-+            LOG_WARNING(Render_OpenGL, "Ignoring invalid or truncated web shader cache entry");
-+            rewrite_cache = true;
-+            break;
-+        }
-+
-+        WebShaderProgramSource entry;
-+        entry.vertex.resize(vertex_size);
-+        entry.fragment.resize(fragment_size);
-+        file.read(entry.vertex.data(), vertex_size);
-+        file.read(entry.fragment.data(), fragment_size);
-+        if (!file) {
-+            LOG_WARNING(Render_OpenGL, "Ignoring truncated web shader cache entry");
-+            rewrite_cache = true;
-+            break;
-+        }
-+        entry.key = MakeWebShaderProgramKey(entry.vertex, entry.fragment);
-+
-+        const auto duplicate = std::find_if(
-+            web_shader_cache_entries.begin(), web_shader_cache_entries.end(),
-+            [&entry](const WebShaderProgramSource& saved) { return saved.key == entry.key; });
-+        if (duplicate != web_shader_cache_entries.end()) {
-+            web_shader_cache_bytes -= 2 * sizeof(u32) + duplicate->vertex.size() +
-+                                      duplicate->fragment.size();
-+            web_shader_cache_entries.erase(duplicate);
-+        } else {
-+            web_saved_programs.insert(entry.key);
-+        }
-+        web_shader_cache_bytes += 2 * sizeof(u32) + entry.vertex.size() + entry.fragment.size();
-+        web_shader_cache_entries.push_back(std::move(entry));
-+        if (web_shader_cache_entries.size() > WEB_SHADER_CACHE_MAX_ENTRIES) {
-+            web_saved_programs.erase(web_shader_cache_entries.front().key);
-+            web_shader_cache_bytes -= 2 * sizeof(u32) +
-+                                      web_shader_cache_entries.front().vertex.size() +
-+                                      web_shader_cache_entries.front().fragment.size();
-+            web_shader_cache_entries.erase(web_shader_cache_entries.begin());
-+        }
-+    }
-+    if (web_shader_cache_bytes >= WEB_SHADER_CACHE_MAX_BYTES && file.peek() != EOF) {
-+        rewrite_cache = true;
-+    }
-+    if (rewrite_cache) {
-+        file.close();
-+        RewriteWebShaderCache();
-+    }
-+
-+    const std::size_t max_warmup =
-+        HasParallelShaderCompile() ? WEB_SHADER_CACHE_STARTUP_WARMUP : WEB_SHADER_CACHE_SYNC_WARMUP;
-+    const std::size_t warmup_start =
-+        web_shader_cache_entries.size() > max_warmup
-+            ? web_shader_cache_entries.size() - max_warmup
-+            : 0;
-+    std::size_t warmed = 0;
-+    for (std::size_t i = warmup_start; i < web_shader_cache_entries.size(); ++i) {
-+        const auto& entry = web_shader_cache_entries[i];
-+        const GLuint vertex = LoadShader(entry.vertex, GL_VERTEX_SHADER, "web shader cache");
-+        const GLuint fragment = LoadShader(entry.fragment, GL_FRAGMENT_SHADER, "web shader cache");
-+        if (vertex == 0 || fragment == 0) {
-+            continue;
-+        }
-+        const std::array shaders{vertex, fragment};
-+        const GLuint program_id = glCreateProgram();
-+        glAttachShader(program_id, vertex);
-+        glAttachShader(program_id, fragment);
-+        glLinkProgram(program_id);
-+        web_preloaded_programs.insert_or_assign(entry.key, program_id);
-+        web_shader_sources.erase(vertex);
-+        web_shader_sources.erase(fragment);
-+        warmed++;
-+    }
-+    if (warmed > 0) {
-+        LOG_INFO(Render_OpenGL, "Queued {} previously seen web shader programs for warm-up",
-+                 warmed);
-+    }
-+}
-+
- bool HasParallelShaderCompile() {
-     static const bool supported = emscripten_webgl_enable_extension(
-         emscripten_webgl_get_current_context(), "KHR_parallel_shader_compile");
-@@ -116,6 +404,7 @@ bool FinalizeProgram(GLuint program_id, const std::string& debug_name) {
-     GLint result = GL_FALSE;
-     glGetProgramiv(program_id, GL_LINK_STATUS, &result);
-     if (result != GL_TRUE) {
-+        web_pending_program_sources.erase(program_id);
-         GLint length = 0;
-         glGetProgramiv(program_id, GL_INFO_LOG_LENGTH, &length);
-         std::vector<char> log(std::max<GLint>(length, 1));
-@@ -124,6 +413,11 @@ bool FinalizeProgram(GLuint program_id, const std::string& debug_name) {
-         LogAttachedShaderErrors(program_id, debug_name);
-         return false;
-     }
-+    if (const auto source = web_pending_program_sources.find(program_id);
-+        source != web_pending_program_sources.end()) {
-+        SaveWebShaderProgram(source->second);
-+        web_pending_program_sources.erase(source);
-+    }
-     BindWebProgramResources(program_id);
-     return true;
- }
-@@ -134,6 +428,7 @@ GLuint LoadShader(std::string_view source, GLenum type, const std::string& debug
-     if (type == GL_GEOMETRY_SHADER) {
-         return 0;
-     }
-+    const std::string original_source(source);
-     std::string preamble = "#version 300 es\n#define fma(a, b, c) ((a) * (b) + (c))\n";
-     if (type == GL_FRAGMENT_SHADER) {
-         preamble += "precision highp float;\nprecision highp int;\n";
-@@ -254,6 +549,7 @@ GLuint LoadShader(std::string_view source, GLenum type, const std::string& debug
-     }
- 
-     glShaderSource(shader_id, static_cast<GLsizei>(src_arr.size()), src_arr.data(), lengths.data());
-+    web_shader_sources.insert_or_assign(shader_id, WebShaderSource{type, original_source});
-     LOG_DEBUG(Render_OpenGL, "Compiling {} shader {}...", debug_type, debug_name);
-     glCompileShader(shader_id);
- #ifdef __EMSCRIPTEN__
-@@ -333,6 +629,10 @@ GLuint LoadProgram(bool separable_program, std::span<const GLuint> shaders,
- #ifdef __EMSCRIPTEN__
-     if (result == GL_TRUE) {
-         BindWebProgramResources(program_id);
-+        WebShaderProgramSource source;
-+        if (GetWebShaderProgramSource(shaders, source)) {
-+            SaveWebShaderProgram(source);
-+        }
-     } else {
-         LogAttachedShaderErrors(program_id, debug_name);
-     }
-diff --git a/src/video_core/renderer_opengl/gl_shader_util.h b/src/video_core/renderer_opengl/gl_shader_util.h
-index d926059..c3b7664 100644
---- a/src/video_core/renderer_opengl/gl_shader_util.h
-+++ b/src/video_core/renderer_opengl/gl_shader_util.h
-@@ -36,6 +36,9 @@ extern int g_web_shader_mode;
- /// Starts linking a program without any blocking status query (KHR_parallel_shader_compile).
- GLuint LoadProgramDeferred(std::span<const GLuint> shaders);
- 
-+/// Loads previously seen web shader programs and queues them for compilation during startup.
-+void LoadWebShaderProgramCache();
-+
- /// Whether the context exposes KHR_parallel_shader_compile (enables it on first call).
- bool HasParallelShaderCompile();
- 
-diff --git a/src/video_core/renderer_opengl/gl_shader_manager.cpp b/src/video_core/renderer_opengl/gl_shader_manager.cpp
-index ed1d397..88c1402 100644
---- a/src/video_core/renderer_opengl/gl_shader_manager.cpp
-+++ b/src/video_core/renderer_opengl/gl_shader_manager.cpp
-@@ -337,6 +337,7 @@ public:
-     std::unordered_map<u64, OGLProgram> program_cache;
- #ifdef __EMSCRIPTEN__
-     std::unordered_set<GLuint> pending_programs;
-+    std::unordered_set<GLuint> failed_programs;
- #endif
-     OGLPipeline pipeline;
-     ShaderDiskCache disk_cache;
-@@ -466,18 +467,28 @@ bool ShaderProgramManager::ApplyTo(OpenGLState& state, bool accurate_mul, bool w
-         if (g_web_shader_mode == 1) {
-             // Link in the background (KHR_parallel_shader_compile) and skip draws until it is
-             // ready, like the Vulkan async shader path, instead of stalling the frame.
-+            PumpWebShaderWarmup();
-             if (cached_program.handle == 0) {
-                 cached_program.handle = LoadProgramDeferred(
-                     std::array{impl->current.vs, impl->current.gs, impl->current.fs});
-                 impl->pending_programs.insert(cached_program.handle);
-             }
-+            if (impl->failed_programs.contains(cached_program.handle)) {
-+                return false;
-+            }
-             if (impl->pending_programs.contains(cached_program.handle)) {
-+                // Draws of 6 vertices or fewer (copies, UI quads) cannot be skipped without
-+                // losing visible content, so they still wait for the link.
-                 if (!wait_built && !IsProgramLinkDone(cached_program.handle)) {
-                     return false;
-                 }
--                FinalizeProgram(cached_program.handle,
--                                fmt::format("{:016x}", unique_identifier));
-+                const bool linked = FinalizeProgram(cached_program.handle,
-+                                                    fmt::format("{:016x}", unique_identifier));
-                 impl->pending_programs.erase(cached_program.handle);
-+                if (!linked) {
-+                    impl->failed_programs.insert(cached_program.handle);
-+                    return false;
-+                }
-             }
-             state.draw.shader_program = cached_program.handle;
-             return true;
-@@ -646,6 +657,7 @@ void ShaderProgramManager::LoadDiskCache(const std::atomic_bool& stop_loading,
-         impl->program_cache.clear();
- #ifdef __EMSCRIPTEN__
-         impl->pending_programs.clear();
-+        impl->failed_programs.clear();
- #endif
-         disk_cache.InvalidatePrecompiled();
-         dumps.clear();
-diff --git a/src/video_core/renderer_opengl/gl_shader_util.cpp b/src/video_core/renderer_opengl/gl_shader_util.cpp
-index 541e6cf..69e1654 100644
---- a/src/video_core/renderer_opengl/gl_shader_util.cpp
-+++ b/src/video_core/renderer_opengl/gl_shader_util.cpp
-@@ -4,8 +4,10 @@
- 
- #include <algorithm>
- #include <array>
-+#include <chrono>
- #include <cstdint>
- #include <cstdio>
-+#include <deque>
- #include <fstream>
- #include <string>
- #include <unordered_map>
-@@ -34,8 +36,13 @@ constexpr std::array<char, 8> WEB_SHADER_CACHE_MAGIC{'G', 'B', '3', 'D', 'S', 'S
- constexpr std::size_t WEB_SHADER_CACHE_MAX_BYTES = 4 * 1024 * 1024;
- constexpr std::size_t WEB_SHADER_CACHE_MAX_ENTRIES = 256;
- constexpr std::size_t WEB_SHADER_CACHE_MAX_SOURCE_BYTES = 256 * 1024;
--constexpr std::size_t WEB_SHADER_CACHE_STARTUP_WARMUP = 24;
-+// Without KHR_parallel_shader_compile a link blocks the calling thread, so only a few programs are
-+// warmed up. With it, every cached program is warmed up in small time-boxed batches.
- constexpr std::size_t WEB_SHADER_CACHE_SYNC_WARMUP = 4;
-+constexpr std::size_t WEB_SHADER_WARMUP_MAX_INFLIGHT = 4;
-+constexpr std::size_t WEB_SHADER_WARMUP_SUBMITS_PER_PUMP = 2;
-+constexpr std::chrono::milliseconds WEB_SHADER_WARMUP_PUMP_INTERVAL{4};
-+constexpr std::chrono::milliseconds WEB_SHADER_WARMUP_PUMP_BUDGET{2};
- 
- struct WebShaderSource {
-     GLenum type;
-@@ -52,6 +59,16 @@ std::unordered_map<GLuint, WebShaderSource> web_shader_sources;
- std::unordered_map<GLuint, WebShaderProgramSource> web_pending_program_sources;
- std::unordered_map<std::string, GLuint> web_preloaded_programs;
- std::unordered_set<std::string> web_saved_programs;
-+struct WebWarmupInflight {
-+    std::string key;
-+    GLuint program;
-+};
-+std::deque<WebShaderProgramSource> web_warmup_queue;
-+std::unordered_set<std::string> web_warmup_queued_keys;
-+std::vector<WebWarmupInflight> web_warmup_inflight;
-+std::chrono::steady_clock::time_point web_warmup_last_pump{};
-+std::size_t web_warmup_total = 0;
-+std::size_t web_warmup_failed = 0;
- std::vector<WebShaderProgramSource> web_shader_cache_entries;
- std::size_t web_shader_cache_bytes = WEB_SHADER_CACHE_MAGIC.size();
- bool web_shader_cache_loaded = false;
-@@ -256,6 +273,8 @@ GLuint LoadProgramDeferred(std::span<const GLuint> shaders) {
-             web_preloaded_programs.erase(preloaded);
-             return program_id;
-         }
-+        // Requested before the warm-up reached it: this link replaces the queued one.
-+        web_warmup_queued_keys.erase(source.key);
-     }
- 
-     const GLuint program_id = glCreateProgram();
-@@ -355,33 +374,23 @@ void LoadWebShaderProgramCache() {
-         RewriteWebShaderCache();
-     }
- 
--    const std::size_t max_warmup =
--        HasParallelShaderCompile() ? WEB_SHADER_CACHE_STARTUP_WARMUP : WEB_SHADER_CACHE_SYNC_WARMUP;
--    const std::size_t warmup_start =
--        web_shader_cache_entries.size() > max_warmup
--            ? web_shader_cache_entries.size() - max_warmup
--            : 0;
--    std::size_t warmed = 0;
--    for (std::size_t i = warmup_start; i < web_shader_cache_entries.size(); ++i) {
--        const auto& entry = web_shader_cache_entries[i];
--        const GLuint vertex = LoadShader(entry.vertex, GL_VERTEX_SHADER, "web shader cache");
--        const GLuint fragment = LoadShader(entry.fragment, GL_FRAGMENT_SHADER, "web shader cache");
--        if (vertex == 0 || fragment == 0) {
--            continue;
-+    const std::size_t max_warmup = HasParallelShaderCompile() ? web_shader_cache_entries.size()
-+                                                              : WEB_SHADER_CACHE_SYNC_WARMUP;
-+    const std::size_t warmup_start = web_shader_cache_entries.size() > max_warmup
-+                                         ? web_shader_cache_entries.size() - max_warmup
-+                                         : 0;
-+    // Newest first: the programs seen most recently are the most likely to be needed again.
-+    for (std::size_t i = web_shader_cache_entries.size(); i > warmup_start; --i) {
-+        const auto& entry = web_shader_cache_entries[i - 1];
-+        if (web_warmup_queued_keys.insert(entry.key).second) {
-+            web_warmup_queue.push_back(entry);
-         }
--        const std::array shaders{vertex, fragment};
--        const GLuint program_id = glCreateProgram();
--        glAttachShader(program_id, vertex);
--        glAttachShader(program_id, fragment);
--        glLinkProgram(program_id);
--        web_preloaded_programs.insert_or_assign(entry.key, program_id);
--        web_shader_sources.erase(vertex);
--        web_shader_sources.erase(fragment);
--        warmed++;
-     }
--    if (warmed > 0) {
--        LOG_INFO(Render_OpenGL, "Queued {} previously seen web shader programs for warm-up",
--                 warmed);
-+    web_warmup_total = web_warmup_queue.size();
-+    if (web_warmup_total > 0) {
-+        LOG_INFO(Render_OpenGL,
-+                 "Queued {} previously seen web shader programs for batched warm-up",
-+                 web_warmup_total);
-     }
- }
- 
-@@ -421,6 +430,99 @@ bool FinalizeProgram(GLuint program_id, const std::string& debug_name) {
-     BindWebProgramResources(program_id);
-     return true;
- }
-+
-+namespace {
-+bool SubmitWebWarmupProgram(const WebShaderProgramSource& entry) {
-+    const GLuint vertex = LoadShader(entry.vertex, GL_VERTEX_SHADER, "web shader cache");
-+    const GLuint fragment = LoadShader(entry.fragment, GL_FRAGMENT_SHADER, "web shader cache");
-+    web_shader_sources.erase(vertex);
-+    web_shader_sources.erase(fragment);
-+    if (vertex == 0 || fragment == 0) {
-+        if (vertex != 0) {
-+            glDeleteShader(vertex);
-+        }
-+        if (fragment != 0) {
-+            glDeleteShader(fragment);
-+        }
-+        return false;
-+    }
-+    const GLuint program_id = glCreateProgram();
-+    glAttachShader(program_id, vertex);
-+    glAttachShader(program_id, fragment);
-+    glLinkProgram(program_id);
-+    // Deletion is deferred by GL until the program itself is deleted.
-+    glDeleteShader(vertex);
-+    glDeleteShader(fragment);
-+    web_preloaded_programs.insert_or_assign(entry.key, program_id);
-+    web_warmup_inflight.push_back({entry.key, program_id});
-+    return true;
-+}
-+
-+void ReapWebWarmupPrograms() {
-+    for (auto it = web_warmup_inflight.begin(); it != web_warmup_inflight.end();) {
-+        const auto preloaded = web_preloaded_programs.find(it->key);
-+        if (preloaded == web_preloaded_programs.end() || preloaded->second != it->program) {
-+            // A draw already took ownership of this program; it validates the link itself.
-+            it = web_warmup_inflight.erase(it);
-+            continue;
-+        }
-+        if (!IsProgramLinkDone(it->program)) {
-+            ++it;
-+            continue;
-+        }
-+        GLint result = GL_FALSE;
-+        glGetProgramiv(it->program, GL_LINK_STATUS, &result);
-+        if (result != GL_TRUE) {
-+            GLint length = 0;
-+            glGetProgramiv(it->program, GL_INFO_LOG_LENGTH, &length);
-+            std::vector<char> log(std::max<GLint>(length, 1));
-+            glGetProgramInfoLog(it->program, length, nullptr, log.data());
-+            LOG_ERROR(Render_OpenGL, "Error linking cached web shader program:\n{}", log.data());
-+            LogAttachedShaderErrors(it->program, "web shader cache");
-+            glDeleteProgram(it->program);
-+            web_preloaded_programs.erase(preloaded);
-+            web_warmup_failed++;
-+        }
-+        it = web_warmup_inflight.erase(it);
-+    }
-+}
-+} // Anonymous namespace
-+
-+void PumpWebShaderWarmup() {
-+    if (web_warmup_queue.empty() && web_warmup_inflight.empty()) {
-+        return;
-+    }
-+    using Clock = std::chrono::steady_clock;
-+    const auto start = Clock::now();
-+    if (start - web_warmup_last_pump < WEB_SHADER_WARMUP_PUMP_INTERVAL) {
-+        return;
-+    }
-+    web_warmup_last_pump = start;
-+
-+    ReapWebWarmupPrograms();
-+
-+    std::size_t submitted = 0;
-+    while (!web_warmup_queue.empty() && web_warmup_inflight.size() < WEB_SHADER_WARMUP_MAX_INFLIGHT &&
-+           submitted < WEB_SHADER_WARMUP_SUBMITS_PER_PUMP &&
-+           Clock::now() - start < WEB_SHADER_WARMUP_PUMP_BUDGET) {
-+        WebShaderProgramSource entry = std::move(web_warmup_queue.front());
-+        web_warmup_queue.pop_front();
-+        if (web_warmup_queued_keys.erase(entry.key) == 0 ||
-+            web_preloaded_programs.contains(entry.key)) {
-+            continue;
-+        }
-+        if (!SubmitWebWarmupProgram(entry)) {
-+            web_warmup_failed++;
-+            continue;
-+        }
-+        submitted++;
-+    }
-+
-+    if (web_warmup_queue.empty() && web_warmup_inflight.empty()) {
-+        LOG_INFO(Render_OpenGL, "Web shader warm-up finished: {} queued, {} failed",
-+                 web_warmup_total, web_warmup_failed);
-+    }
-+}
- #endif
- 
- GLuint LoadShader(std::string_view source, GLenum type, const std::string& debug_name) {
-diff --git a/src/video_core/renderer_opengl/gl_shader_util.h b/src/video_core/renderer_opengl/gl_shader_util.h
-index c3b7664..8fc1434 100644
---- a/src/video_core/renderer_opengl/gl_shader_util.h
-+++ b/src/video_core/renderer_opengl/gl_shader_util.h
-@@ -36,9 +36,13 @@ extern int g_web_shader_mode;
- /// Starts linking a program without any blocking status query (KHR_parallel_shader_compile).
- GLuint LoadProgramDeferred(std::span<const GLuint> shaders);
- 
--/// Loads previously seen web shader programs and queues them for compilation during startup.
-+/// Reads the persisted web shader cache and queues its programs for batched warm-up.
- void LoadWebShaderProgramCache();
- 
-+/// Submits a time-boxed batch of queued warm-up links and validates finished ones. Cheap when
-+/// idle; call from the GL thread (e.g. once per draw).
-+void PumpWebShaderWarmup();
-+
- /// Whether the context exposes KHR_parallel_shader_compile (enables it on first call).
- bool HasParallelShaderCompile();
- 
-diff --git a/src/video_core/renderer_opengl/gl_shader_manager.cpp b/src/video_core/renderer_opengl/gl_shader_manager.cpp
-index 88c1402..afccc8f 100644
---- a/src/video_core/renderer_opengl/gl_shader_manager.cpp
-+++ b/src/video_core/renderer_opengl/gl_shader_manager.cpp
-@@ -467,7 +467,9 @@ bool ShaderProgramManager::ApplyTo(OpenGLState& state, bool accurate_mul, bool w
-         if (g_web_shader_mode == 1) {
-             // Link in the background (KHR_parallel_shader_compile) and skip draws until it is
-             // ready, like the Vulkan async shader path, instead of stalling the frame.
--            PumpWebShaderWarmup();
-+            if (HasParallelShaderCompile()) {
-+                PumpWebShaderWarmup();
-+            }
-             if (cached_program.handle == 0) {
-                 cached_program.handle = LoadProgramDeferred(
-                     std::array{impl->current.vs, impl->current.gs, impl->current.fs});
-@@ -477,9 +479,9 @@ bool ShaderProgramManager::ApplyTo(OpenGLState& state, bool accurate_mul, bool w
-                 return false;
-             }
-             if (impl->pending_programs.contains(cached_program.handle)) {
--                // Draws of 6 vertices or fewer (copies, UI quads) cannot be skipped without
--                // losing visible content, so they still wait for the link.
--                if (!wait_built && !IsProgramLinkDone(cached_program.handle)) {
-+                // Never block on an unfinished link, whatever the draw size: a brief visual
-+                // fallback is preferred over a gameplay stall.
-+                if (!IsProgramLinkDone(cached_program.handle)) {
-                     return false;
-                 }
-                 const bool linked = FinalizeProgram(cached_program.handle,
-diff --git a/src/video_core/renderer_opengl/gl_shader_manager.h b/src/video_core/renderer_opengl/gl_shader_manager.h
-index 253f1f8..df2f627 100644
---- a/src/video_core/renderer_opengl/gl_shader_manager.h
-+++ b/src/video_core/renderer_opengl/gl_shader_manager.h
-@@ -53,7 +53,8 @@ public:
-     void UseFragmentShader(const Pica::RegsInternal& config, const Pica::Shader::UserConfig& user);
- 
-     /// Binds the current program. Returns false when the program is still being built
--    /// asynchronously and wait_built is false; the caller should skip the draw.
-+    /// asynchronously; the caller should skip the draw. In web async shader mode wait_built is
-+    /// ignored and an unfinished link is never waited for.
-     bool ApplyTo(OpenGLState& state, bool accurate_mul, bool wait_built = true);
- 
-     u64 GetProgramID() const;
-diff --git a/src/video_core/renderer_opengl/gl_shader_util.cpp b/src/video_core/renderer_opengl/gl_shader_util.cpp
-index 69e1654..aff8a70 100644
---- a/src/video_core/renderer_opengl/gl_shader_util.cpp
-+++ b/src/video_core/renderer_opengl/gl_shader_util.cpp
-@@ -262,6 +262,8 @@ void BindWebProgramResources(GLuint program_id) {
-     }
-     glUseProgram(static_cast<GLuint>(prev_program));
- }
-+
-+bool SubmitWebWarmupProgram(const WebShaderProgramSource& entry);
- } // Anonymous namespace
- 
- GLuint LoadProgramDeferred(std::span<const GLuint> shaders) {
-@@ -374,23 +376,35 @@ void LoadWebShaderProgramCache() {
-         RewriteWebShaderCache();
-     }
- 
--    const std::size_t max_warmup = HasParallelShaderCompile() ? web_shader_cache_entries.size()
--                                                              : WEB_SHADER_CACHE_SYNC_WARMUP;
-+    const bool parallel_compile = HasParallelShaderCompile();
-+    const std::size_t max_warmup =
-+        parallel_compile ? web_shader_cache_entries.size() : WEB_SHADER_CACHE_SYNC_WARMUP;
-     const std::size_t warmup_start = web_shader_cache_entries.size() > max_warmup
-                                          ? web_shader_cache_entries.size() - max_warmup
-                                          : 0;
-     // Newest first: the programs seen most recently are the most likely to be needed again.
-     for (std::size_t i = web_shader_cache_entries.size(); i > warmup_start; --i) {
-         const auto& entry = web_shader_cache_entries[i - 1];
--        if (web_warmup_queued_keys.insert(entry.key).second) {
--            web_warmup_queue.push_back(entry);
-+        if (parallel_compile) {
-+            if (web_warmup_queued_keys.insert(entry.key).second) {
-+                web_warmup_queue.push_back(entry);
-+            }
-+        } else if (SubmitWebWarmupProgram(entry)) {
-+            web_warmup_total++;
-+        } else {
-+            web_warmup_failed++;
-         }
-     }
--    web_warmup_total = web_warmup_queue.size();
-+    if (parallel_compile) {
-+        web_warmup_total = web_warmup_queue.size();
-+    } else {
-+        // Links are synchronous here and finish before this function returns; draws validate
-+        // them through FinalizeProgram, so nothing needs tracking or pumping afterwards.
-+        web_warmup_inflight.clear();
-+    }
-     if (web_warmup_total > 0) {
--        LOG_INFO(Render_OpenGL,
--                 "Queued {} previously seen web shader programs for batched warm-up",
--                 web_warmup_total);
-+        LOG_INFO(Render_OpenGL, "Warming up {} previously seen web shader programs ({})",
-+                 web_warmup_total, parallel_compile ? "batched" : "synchronous at startup");
-     }
- }
- 
-@@ -489,7 +503,9 @@ void ReapWebWarmupPrograms() {
- } // Anonymous namespace
- 
- void PumpWebShaderWarmup() {
--    if (web_warmup_queue.empty() && web_warmup_inflight.empty()) {
-+    // Without KHR_parallel_shader_compile every link blocks, so warm-up never runs mid-render.
-+    if (!HasParallelShaderCompile() ||
-+        (web_warmup_queue.empty() && web_warmup_inflight.empty())) {
-         return;
-     }
-     using Clock = std::chrono::steady_clock;
-diff --git a/src/video_core/renderer_opengl/gl_shader_manager.cpp b/src/video_core/renderer_opengl/gl_shader_manager.cpp
-index afccc8f..26223b5 100644
---- a/src/video_core/renderer_opengl/gl_shader_manager.cpp
-+++ b/src/video_core/renderer_opengl/gl_shader_manager.cpp
-@@ -3,6 +3,7 @@
- // Refer to the misc/licenses/gplv2.txt file included.
- 
- #include <algorithm>
-+#include <chrono>
- #include <mutex>
- #include <set>
- #include <span>
-@@ -336,7 +337,9 @@ public:
-     FragmentShaders fragment_shaders;
-     std::unordered_map<u64, OGLProgram> program_cache;
- #ifdef __EMSCRIPTEN__
--    std::unordered_set<GLuint> pending_programs;
-+    // Pending link -> last time its completion was polled (Safari's COMPLETION_STATUS query can
-+    // block on the GPU process, so each program is polled at most once per interval).
-+    std::unordered_map<GLuint, std::chrono::steady_clock::time_point> pending_programs;
-     std::unordered_set<GLuint> failed_programs;
- #endif
-     OGLPipeline pipeline;
-@@ -468,19 +471,35 @@ bool ShaderProgramManager::ApplyTo(OpenGLState& state, bool accurate_mul, bool w
-             // Link in the background (KHR_parallel_shader_compile) and skip draws until it is
-             // ready, like the Vulkan async shader path, instead of stalling the frame.
-             if (HasParallelShaderCompile()) {
--                PumpWebShaderWarmup();
-+                // Game shaders take priority: warm-up pauses while a recently drawn one is
-+                // linking (stale entries that are no longer drawn do not hold it back).
-+                const auto now = std::chrono::steady_clock::now();
-+                const bool game_links_pending = std::any_of(
-+                    impl->pending_programs.begin(), impl->pending_programs.end(),
-+                    [now](const auto& entry) {
-+                        return now - entry.second < std::chrono::milliseconds{250};
-+                    });
-+                PumpWebShaderWarmup(game_links_pending);
-             }
-             if (cached_program.handle == 0) {
-                 cached_program.handle = LoadProgramDeferred(
-                     std::array{impl->current.vs, impl->current.gs, impl->current.fs});
--                impl->pending_programs.insert(cached_program.handle);
-+                impl->pending_programs.emplace(cached_program.handle,
-+                                               std::chrono::steady_clock::time_point{});
-             }
-             if (impl->failed_programs.contains(cached_program.handle)) {
-                 return false;
-             }
--            if (impl->pending_programs.contains(cached_program.handle)) {
-+            if (const auto pending = impl->pending_programs.find(cached_program.handle);
-+                pending != impl->pending_programs.end()) {
-                 // Never block on an unfinished link, whatever the draw size: a brief visual
-                 // fallback is preferred over a gameplay stall.
-+                constexpr std::chrono::milliseconds poll_interval{16};
-+                const auto now = std::chrono::steady_clock::now();
-+                if (now - pending->second < poll_interval) {
-+                    return false;
-+                }
-+                pending->second = now;
-                 if (!IsProgramLinkDone(cached_program.handle)) {
-                     return false;
-                 }
-diff --git a/src/video_core/renderer_opengl/gl_shader_util.cpp b/src/video_core/renderer_opengl/gl_shader_util.cpp
-index aff8a70..d8f257a 100644
---- a/src/video_core/renderer_opengl/gl_shader_util.cpp
-+++ b/src/video_core/renderer_opengl/gl_shader_util.cpp
-@@ -39,9 +39,9 @@ constexpr std::size_t WEB_SHADER_CACHE_MAX_SOURCE_BYTES = 256 * 1024;
- // Without KHR_parallel_shader_compile a link blocks the calling thread, so only a few programs are
- // warmed up. With it, every cached program is warmed up in small time-boxed batches.
- constexpr std::size_t WEB_SHADER_CACHE_SYNC_WARMUP = 4;
--constexpr std::size_t WEB_SHADER_WARMUP_MAX_INFLIGHT = 4;
-+constexpr std::size_t WEB_SHADER_WARMUP_MAX_INFLIGHT = 2;
- constexpr std::size_t WEB_SHADER_WARMUP_SUBMITS_PER_PUMP = 2;
--constexpr std::chrono::milliseconds WEB_SHADER_WARMUP_PUMP_INTERVAL{4};
-+constexpr std::chrono::milliseconds WEB_SHADER_WARMUP_PUMP_INTERVAL{16};
- constexpr std::chrono::milliseconds WEB_SHADER_WARMUP_PUMP_BUDGET{2};
- 
- struct WebShaderSource {
-@@ -502,7 +502,7 @@ void ReapWebWarmupPrograms() {
- }
- } // Anonymous namespace
- 
--void PumpWebShaderWarmup() {
-+void PumpWebShaderWarmup(bool game_links_pending) {
-     // Without KHR_parallel_shader_compile every link blocks, so warm-up never runs mid-render.
-     if (!HasParallelShaderCompile() ||
-         (web_warmup_queue.empty() && web_warmup_inflight.empty())) {
-@@ -518,7 +518,7 @@ void PumpWebShaderWarmup() {
-     ReapWebWarmupPrograms();
- 
-     std::size_t submitted = 0;
--    while (!web_warmup_queue.empty() && web_warmup_inflight.size() < WEB_SHADER_WARMUP_MAX_INFLIGHT &&
-+    while (!game_links_pending && !web_warmup_queue.empty() && web_warmup_inflight.size() < WEB_SHADER_WARMUP_MAX_INFLIGHT &&
-            submitted < WEB_SHADER_WARMUP_SUBMITS_PER_PUMP &&
-            Clock::now() - start < WEB_SHADER_WARMUP_PUMP_BUDGET) {
-         WebShaderProgramSource entry = std::move(web_warmup_queue.front());
-diff --git a/src/video_core/renderer_opengl/gl_shader_util.h b/src/video_core/renderer_opengl/gl_shader_util.h
-index 8fc1434..3239236 100644
---- a/src/video_core/renderer_opengl/gl_shader_util.h
-+++ b/src/video_core/renderer_opengl/gl_shader_util.h
-@@ -40,8 +40,9 @@ GLuint LoadProgramDeferred(std::span<const GLuint> shaders);
- void LoadWebShaderProgramCache();
- 
- /// Submits a time-boxed batch of queued warm-up links and validates finished ones. Cheap when
--/// idle; call from the GL thread (e.g. once per draw).
--void PumpWebShaderWarmup();
-+/// idle; call from the GL thread (e.g. once per draw). While game shaders are linking, no new
-+/// warm-up links are submitted so the game's own shaders get the compiler first.
-+void PumpWebShaderWarmup(bool game_links_pending = false);
- 
- /// Whether the context exposes KHR_parallel_shader_compile (enables it on first call).
- bool HasParallelShaderCompile();

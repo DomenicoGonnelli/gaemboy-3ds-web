@@ -6,14 +6,15 @@ const OFF = {
   pointerX: 28, pointerY: 32, pointerDown: 36, analogLX: 40, analogLY: 44, framesTotal: 48,
   audioFrames: 52, lastFrameMs: 56, avgFrameMs: 60, emuFps: 64, loadMs: 68, messageSeq: 72,
   message: 76, analogRX: 332, analogRY: 336, audioRingPtr: 340, audioRingFrames: 344,
-  audioWrite: 348, audioRead: 352, audioDropped: 356,
+  audioWrite: 348, audioRead: 352, audioDropped: 356, shaderWarmTotal: 360, shaderWarmDone: 364,
+  shaderCompiling: 368,
 };
 import {
   forgetRootHandle, gamesFromFileList, loadRootHandle, metadataOf, openGame, saveRootHandle, scanDirectoryHandle,
-} from './gaemboy3ds-library.js?v=26';
-import { bindTouchControls } from './gaemboy3ds-touch.js?v=26';
+} from './gaemboy3ds-library.js?v=27';
+import { bindTouchControls } from './gaemboy3ds-touch.js?v=27';
 
-const STATE_SIZE = 360;
+const STATE_SIZE = 372;
 const STATUS = ['avvio', 'caricamento…', 'in esecuzione', 'errore'];
 const NATIVE_FPS = 59.83;
 const AUDIO_HZ = 32728;
@@ -35,6 +36,26 @@ const $ = (id) => document.getElementById(id);
 const canvas = $('screen');
 const gameMenu = $('game-menu');
 const touchControls = bindTouchControls($('touch-controls'));
+
+// Layout for the virtual gamepad. Touch devices (iPadOS reports a Mac user agent, so this checks
+// touch points, not the user agent) get the split layout in landscape: a cluster for each thumb on
+// either side of the screen. Short landscape windows get it too.
+const touchDevice = navigator.maxTouchPoints > 0
+  && (matchMedia('(pointer: coarse)').matches || matchMedia('(any-pointer: coarse)').matches);
+document.body.classList.toggle('touch-device', touchDevice);
+function updatePadLayout() {
+  const landscape = innerWidth > innerHeight;
+  document.body.classList.toggle('split-pad', landscape && (touchDevice || innerHeight <= 520));
+}
+updatePadLayout();
+addEventListener('resize', updatePadLayout);
+addEventListener('orientationchange', updatePadLayout);
+// With a physical controller connected the touch pad is hidden (more room for the screen);
+// tapping the controller indicator shows or hides it again.
+$('pad-indicator')?.addEventListener('click', () => {
+  document.body.classList.toggle('show-touch');
+  touchControls.reset();
+});
 const urlParams = new URLSearchParams(location.search);
 // WebGL2 (GPU) everywhere, Safari included; ?sw forces the much slower software renderer.
 const useSw = urlParams.has('sw');
@@ -227,9 +248,10 @@ async function ensureAudio() {
   if (audioCtx) return;
   try {
     audioCtx = new AudioContext({ latencyHint: 'interactive' });
-    await audioCtx.audioWorklet.addModule('./gaemboy3ds-audio.js');
+    await audioCtx.audioWorklet.addModule('./gaemboy3ds-audio.js?v=27');
     audioNode = new AudioWorkletNode(audioCtx, 'gaemboy3ds-audio', { outputChannelCount: [2] });
     audioNode.connect(audioCtx.destination);
+    audioNode.port.onmessage = ({ data }) => { if (data.type === 'stats') bench.audio = data; };
     audioNode.port.postMessage({ type: 'mute', muted: !audioOn });
     if (memory) initAudio();
   } catch (err) {
@@ -254,7 +276,7 @@ function boot(file) {
   $('rom-info').textContent = `${file.name} · ${(file.size / 1048576).toFixed(1)} MB · letto in locale, nessun upload`;
   log(`Avvio ${file.name} (${(file.size / 1048576).toFixed(1)} MB)…`);
   const t0 = performance.now();
-  worker = new Worker('./gaemboy3ds-worker.js?v=26', { type: 'module' });
+  worker = new Worker('./gaemboy3ds-worker.js?v=27', { type: 'module' });
   $('selection-view').hidden = $('selection-footer').hidden = true;
   $('game-view').hidden = false;
   document.body.classList.add('playing');
@@ -294,6 +316,11 @@ function boot(file) {
       case 'warning':
         featureMessage(data.message, true);
         break;
+      case 'context-lost':
+        bench.contextLost = (bench.contextLost || 0) + 1;
+        notice('La grafica si è interrotta (contesto WebGL perso). Ricarica la pagina per continuare: ' +
+          'i salvataggi del gioco sono al sicuro.', 'bad');
+        break;
       case 'response': {
         const request = pendingRequests.get(data.id);
         if (!request) break;
@@ -312,6 +339,7 @@ function boot(file) {
       case 'ready':
         memory = data.memory;
         base = data.state;
+        loopStats = data.loopStats || null;
         cameraBuffer = data.cameraBuffer;
         if (data.stateSize !== STATE_SIZE) {
           notice(`Struct condivisa incoerente (${data.stateSize} B, attesi ${STATE_SIZE}): ricompila.`, 'bad');
@@ -341,8 +369,24 @@ function boot(file) {
     extraArgs.push(`--opt=citra_cpu_clock_percentage=${cpuClock}`);
     log(`[gaemboy] clock CPU emulata al ${cpuClock}%`);
   }
-  // ?stream=ring restores the old ring-buffer upload path (default: orphan every upload).
-  if (new URLSearchParams(location.search).get('stream') === 'ring') extraArgs.push('--stream=ring');
+  // GPU upload path for vertex/index/uniform data. Ring (sub-uploads into one buffer) cut frame gaps
+  // from dozens to ~1 per level run on Windows (ANGLE D3D11/Vulkan). ANGLE on Metal copies a whole
+  // buffer when a sub-upload hits data the GPU is still reading, so Apple devices keep orphaning
+  // (a new buffer per upload) until tested. ?stream=ring / ?stream=orphan override.
+  // ?prime=0: warmed-up shaders are validated at their first use instead of during the warm-up.
+  if (new URLSearchParams(location.search).get('prime') === '0') extraArgs.push('--prime=0');
+  { const idx = new URLSearchParams(location.search).get('idx16'); if (idx === '0' || idx === '1' || idx === '2') extraArgs.push(`--idx16=${idx}`); }
+  const streamParam = new URLSearchParams(location.search).get('stream');
+  const apple = /iPad|iPhone|Macintosh/.test(navigator.userAgent);
+  if (streamParam === 'ring' || (streamParam !== 'orphan' && !apple)) extraArgs.push('--stream=ring');
+  // Lighting/fog tables: rewriting the table texture that earlier draws of the frame read stalls
+  // the GPU (on Metal it splits the render pass, very costly on Apple's tile-based GPUs; Direct3D
+  // pays too: NSMB2 world map 12.2 -> 10.0 ms/frame), so every update fills a fresh texture from a
+  // pool (--lut=2). ?lut=0 (one texture), 1 (diagnostic: first upload only, wrong lighting) override.
+  // ?timing=2: the [frame-split] log line also splits the draw time (costs a few clock reads per draw).
+  if (new URLSearchParams(location.search).get('timing') === '2') extraArgs.push('--timing=2');
+  { const lut = new URLSearchParams(location.search).get('lut');
+    extraArgs.push(`--lut=${lut === '0' || lut === '1' ? lut : 2}`); }
   // ?shaders=sync disables background shader linking (default: async, draws skipped until ready).
   if (new URLSearchParams(location.search).get('shaders') === 'sync') extraArgs.push('--shaders=sync');
   let offscreen = null;
@@ -356,7 +400,7 @@ function boot(file) {
   // Ask to keep site storage (saves and the local ROM copy) from being evicted under pressure.
   navigator.storage?.persist?.().catch(() => {});
   if (offscreen) {
-    worker.postMessage({ type: 'boot', file, extraArgs, canvas: offscreen }, [offscreen]);
+    worker.postMessage({ type: 'boot', file, extraArgs, canvas: offscreen, glPerf: urlParams.get('glperf') === '0' ? 0 : urlParams.get('glperf') === '2' ? 2 : 1 }, [offscreen]);
   } else {
     if (!extraArgs.includes('--sw')) extraArgs.push('--sw');
     worker.postMessage({ type: 'boot', file, extraArgs });
@@ -384,6 +428,10 @@ function readGamepad() {
     const b = pad.buttons[idx];
     if (b && (b.pressed || b.value > 0.5)) buttons |= 1 << id;
   }
+  // XInput: the Guide button is usually taken by the Xbox Game Bar, so View + Menu
+  // (Select + Start) pressed together act as HOME.
+  const SEL_START = (1 << 2) | (1 << 3);
+  if ((buttons & SEL_START) === SEL_START) buttons = (buttons & ~SEL_START) | (1 << 14);
   const axes = [0, 1, 2, 3].map((i) => {
     const v = pad.axes[i] || 0;
     return Math.abs(v) < PAD_DEADZONE ? 0 : v;
@@ -391,7 +439,55 @@ function readGamepad() {
   return { buttons, axes };
 }
 
-function frame() {
+// Frame pacing. The page measures the display refresh (its main thread is idle, unlike the
+// emulator worker) and sends it to the worker, which locks its frame loop to it when it can.
+// Pacing check: for each new canvas frame, how many refreshes since the previous one. Smooth =
+// always the same count (1 at 60 Hz, 2 at 120 Hz); anything else means a frame stayed on screen
+// longer or shorter than its neighbours. window.__gb3ds.vsync = [frames after 1, 2, 3, 4+ refreshes].
+let loopStats = null;
+let lastCoreMsg = { text: '', repeats: 0 };
+let lastCommits = 0;
+let lastRefreshTs = 0;
+let refreshesSinceCommit = 0;
+const refreshDeltas = [];
+let sentRefresh = 0;
+const vsyncLoop = new URLSearchParams(location.search).get('vsync') === '1';
+bench.vsync = [0, 0, 0, 0];
+function checkPacing(ts) {
+  const dt = lastRefreshTs ? ts - lastRefreshTs : 0;
+  lastRefreshTs = ts;
+  if (dt > 2 && dt < 100) {
+    refreshDeltas.push(dt);
+    if (refreshDeltas.length > 120) refreshDeltas.shift();
+    if (refreshDeltas.length >= 30 && refreshDeltas.length % 30 === 0) {
+      const sorted = [...refreshDeltas].sort((a, b) => a - b);
+      const refresh = sorted[Math.floor(sorted.length / 4)];
+      // Opt-in (?vsync=1): on Chromium the page's refreshes wait on the worker's canvas frames, so
+      // on a slow GPU the two loops drag each other down to ~30 Hz; the timer loop paces better.
+      if (worker && vsyncLoop && Math.abs(refresh - sentRefresh) > 0.05) {
+        sentRefresh = refresh;
+        worker.postMessage({ type: 'refresh', ms: refresh });
+      }
+    }
+  }
+  if (!loopStats) return;
+  // Wake the worker's vsync loop: one tick per display refresh.
+  Atomics.add(loopStats, 4, 1);
+  Atomics.notify(loopStats, 4);
+  const commits = Atomics.load(loopStats, 0);
+  refreshesSinceCommit++;
+  if (commits !== lastCommits) {
+    // Count only at full speed and between consecutive refreshes.
+    if (dt < 1.5 * refreshDeltas[Math.floor(refreshDeltas.length / 4)] && readI('status') === 2 && readF('emuFps') > 55) {
+      bench.vsync[Math.min(4, refreshesSinceCommit) - 1]++;
+    }
+    refreshesSinceCommit = 0;
+    lastCommits = commits;
+  }
+}
+
+function frame(ts) {
+  checkPacing(ts);
   const acceptingInput = !gameMenu.open && !document.hidden && readI('status') === 2;
   const pad = acceptingInput ? readGamepad() : { buttons: 0, axes: [0, 0, 0, 0] };
   const touch = touchControls.read();
@@ -430,6 +526,55 @@ function frame() {
   requestAnimationFrame(frame);
 }
 
+// Status pill in the game header: what the emulator is busy with, briefly and only while it lasts
+// (start-up, shader warm-up with progress, new shaders being built, sustained slowdown).
+const pill = { lastActive: 0, slowSince: 0 };
+function updateStatusPill(status, speed) {
+  const el = $('status-pill');
+  if (!el) return;
+  const now = performance.now();
+  let text = '';
+  let progress = null; // 0..1, -1 = indeterminate, null = no bar
+  let count = '';
+  let tone = '';
+  if (status === 0 || status === 1) {
+    text = 'Avvio';
+    progress = -1;
+  } else if (status === 2) {
+    const total = readI('shaderWarmTotal');
+    const done = readI('shaderWarmDone');
+    const compiling = readI('shaderCompiling');
+    if (speed >= 90) pill.slowSince = 0;
+    else if (!pill.slowSince) pill.slowSince = now;
+    if (total > 0 && done < total) {
+      text = 'Shader'; // warm-up of this game's known shaders
+      progress = done / total;
+      count = `${done}/${total}`;
+    } else if (compiling > 0) {
+      text = 'Nuovi shader';
+      progress = -1;
+      if (compiling > 1) count = String(compiling);
+    } else if (pill.slowSince && now - pill.slowSince > 3000 && !document.hidden) {
+      text = `Rallentamento · ${speed.toFixed(0)}%`;
+      tone = 'slow';
+    }
+  }
+  if (text) {
+    pill.lastActive = now;
+    el.querySelector('.pill-text').textContent = text;
+    el.querySelector('.pill-count').textContent = count;
+    const bar = el.querySelector('.pill-bar');
+    bar.hidden = progress === null;
+    bar.classList.toggle('indeterminate', progress === -1);
+    bar.firstElementChild.style.width = progress >= 0 ? `${Math.round(progress * 100)}%` : '';
+    el.dataset.tone = tone;
+    el.classList.add('show');
+  } else if (now - pill.lastActive > 1200) {
+    // Lingers a moment so short bursts (one new shader) do not flicker.
+    el.classList.remove('show');
+  }
+}
+
 function updateStats() {
   const status = readI('status');
   refreshFeatureControls();
@@ -439,6 +584,7 @@ function updateStats() {
   const audio = readI('audioFrames');
   const elapsed = (performance.now() - bench.startedAt) / 1000;
   const speed = (100 * fps) / NATIVE_FPS;
+  updateStatusPill(status, speed);
   const buffered = (readI('audioWrite') - readI('audioRead')) >>> 0;
   $('s-status').textContent = STATUS[status] ?? status;
   $('game-status').textContent = status === 2 ? (romCopyPct != null && romCopyPct < 100 ? `Prima partita: copia locale del gioco ${romCopyPct}%` : '') : status === 3 ? 'Errore: apri il Menu per cambiare gioco.' : 'Caricamento…';
@@ -454,6 +600,14 @@ function updateStats() {
     ? `${(audio / AUDIO_HZ).toFixed(1)} s · buffer ${((1000 * buffered) / AUDIO_HZ).toFixed(0)} ms${audioOn ? '' : ' · muto'}`
     : `nessun campione${audioOn ? '' : ' · muto'}`;
   $('s-input').textContent = padName ? `tastiera + ${padName.slice(0, 28)}` : 'tastiera + touch';
+  const padInd = $('pad-indicator');
+  if (padInd && padInd.title !== padName) {
+    padInd.title = padName;
+    padInd.hidden = !padName;
+    document.body.classList.toggle('pad-connected', !!padName);
+    if (!padName) document.body.classList.remove('show-touch');
+    touchControls.reset();
+  }
   $('s-mem').textContent = `${navigator.hardwareConcurrency} core · ${(memory.buffer.byteLength / 1048576).toFixed(0)} MB`;
   const now = performance.now();
   if (now - logRate.t >= 2000) {
@@ -466,8 +620,17 @@ function updateStats() {
     lastMsgSeq = msgSeq;
     const bytes = u8().slice(base + OFF.message, base + OFF.message + 256);
     const msg = new TextDecoder().decode(bytes.subarray(0, bytes.indexOf(0)));
-    log(`[core] ${msg}`);
-    notice(msg, status === 3 || /encrypt|fail|error|unable|not supported/i.test(msg) ? 'bad' : 'info');
+    // A stopped core can repeat the same message every frame: log it once, then a count.
+    if (msg === lastCoreMsg.text) {
+      lastCoreMsg.repeats++;
+    } else {
+      if (lastCoreMsg.repeats) log(`[core] (messaggio precedente ripetuto ${lastCoreMsg.repeats} volte)`);
+      lastCoreMsg = { text: msg, repeats: 0 };
+      log(`[core] ${msg}`);
+      if (!bench.contextLost) {
+        notice(msg, status === 3 || /encrypt|fail|error|unable|not supported/i.test(msg) ? 'bad' : 'info');
+      }
+    }
   }
   if (status === 3 && $('notice').hidden) notice('Il core non è riuscito a caricare il file (Menu → Avanzate).', 'bad');
   bench.frames.push({ t: elapsed, frames, fps, avgMs, audioSeconds: audio / AUDIO_HZ, status });
@@ -498,16 +661,37 @@ function checkFreeze(status, frames, now) {
 
 // Per-second breakdown sent by the worker (see gaemboy3ds-worker.js): kept for the log export.
 const perfHistory = [];
+// Running totals of frame gaps (see the worker), readable as window.__gb3ds.hitch; reset with
+// window.__gb3ds.resetHitch() to measure one stretch of play.
+const newHitch = () => ({ seconds: 0, ticks: 0, gaps: [0, 0, 0, 0, 0], lostMs: 0, glCalls: 0, tickMs: 0, glByName: {}, glMsByName: {}, slow: [] });
+bench.hitch = newHitch();
+bench.resetHitch = () => { bench.hitch = newHitch(); bench.vsync = [0, 0, 0, 0]; };
+// Benchmarks: save/load a state slot without the menu (window.__gb3ds.state('load', 9)).
+bench.state = (what, slot) => requestCommand(`${what}-state`, { slot });
+bench.syncSaves = () => requestCommand('sync-saves');
+bench.logHistory = logHistory;
+bench.loseContext = () => worker?.postMessage({ type: 'debug-lose-context' });
+bench.perfHistory = perfHistory;
 let romCopyPct = null;
 function onPerf(p) {
   const t = bench.startedAt ? (performance.now() - bench.startedAt) / 1000 : 0;
   perfHistory.push({ t: Math.round(t * 10) / 10, ...p });
+  const h = bench.hitch;
+  h.seconds++;
+  h.ticks += p.ticks;
+  h.tickMs += p.tickMs;
+  h.lostMs += p.lostMs || 0;
+  h.glCalls += p.glCalls || 0;
+  (p.gaps || []).forEach((n, i) => { h.gaps[i] += n; });
+  for (const [k, n] of Object.entries(p.glByName || {})) h.glByName[k] = (h.glByName[k] || 0) + n;
+  for (const [k, n] of Object.entries(p.glMsByName || {})) h.glMsByName[k] = (h.glMsByName[k] || 0) + n;
+  if (p.slow?.length && h.slow.length < 400) h.slow.push(...p.slow.map((x) => `${Math.round(t)}s ${x}`));
   romCopyPct = p.romCopy;
   if (perfHistory.length > 900) perfHistory.splice(0, perfHistory.length - 900);
   const glTotal = Object.values(p.gl).reduce((a, b) => a + b, 0);
   const links = p.compiles.linkProgram || 0;
   const el = $('s-perf');
-  el.textContent = `GL ${glTotal.toFixed(0)} ms/s · shader ${(p.gl.shader || 0).toFixed(0)} ms` +
+  el.textContent = `${p.loop ? `${p.loop} · ` : ''}GL ${glTotal.toFixed(0)} ms/s · shader ${(p.gl.shader || 0).toFixed(0)} ms` +
     `${links ? ` (${links} link)` : ''} · file ${p.fileMs} ms` +
     `${p.romCopy != null && p.romCopy < 100 ? ` · copia ROM ${p.romCopy}%` : ''} · frame max ${p.tickMax} ms`;
   el.className = p.tickMax > 100 ? 'bad' : p.tickMax > 34 ? 'mid' : '';
@@ -902,7 +1086,7 @@ async function startMicrophone() {
   microphoneStream = stream;
   try {
     microphoneContext = new AudioContext({ latencyHint: 'interactive' });
-    await microphoneContext.audioWorklet.addModule('./gaemboy3ds-microphone.js?v=26');
+    await microphoneContext.audioWorklet.addModule('./gaemboy3ds-microphone.js?v=27');
     if (!pageActive) throw new Error('Pagina chiusa.');
     microphoneBuffer = new SharedArrayBuffer(12 + 65536 * 2);
     microphoneNode = new AudioWorkletNode(microphoneContext, 'gaemboy3ds-microphone', {
@@ -1053,6 +1237,10 @@ function resetInput() {
 addEventListener('blur', resetInput);
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) resetInput();
+  // The frame loop follows the display while visible and falls back to a timer while hidden.
+  worker?.postMessage({ type: 'visibility', hidden: document.hidden });
+  // iPadOS may discard a background tab without pagehide: save (games, shader list) when hidden.
+  if (document.hidden) worker?.postMessage({ type: 'sync' });
 });
 
 // libretro pointer space is [-0x7fff, 0x7fff] over the whole output frame; the core maps it onto
