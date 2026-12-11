@@ -660,15 +660,16 @@ index 0c02521d6..22d6cf423 100644
  
  void Driver::FindBugs() {
 diff --git a/src/video_core/renderer_opengl/gl_rasterizer.cpp b/src/video_core/renderer_opengl/gl_rasterizer.cpp
-index 4cc7777f3..22201cdfe 100644
+index 4cc7777f3..cb347fab8 100644
 --- a/src/video_core/renderer_opengl/gl_rasterizer.cpp
 +++ b/src/video_core/renderer_opengl/gl_rasterizer.cpp
-@@ -2,8 +2,13 @@
+@@ -2,8 +2,14 @@
  // Licensed under GPLv3 or any later version
  // Refer to the LICENSE.txt file included.
  
 +#include <algorithm>
 +#include <chrono>
++#include <map>
 +#include <unordered_map>
 +#include <vector>
  #include "common/alignment.h"
@@ -677,7 +678,7 @@ index 4cc7777f3..22201cdfe 100644
  #include "common/literals.h"
  #include "common/logging/log.h"
  #include "common/math_util.h"
-@@ -11,6 +16,150 @@
+@@ -11,6 +17,203 @@
  #include "core/loader/loader.h"
  #include "video_core/pica/pica_core.h"
  #include "video_core/renderer_opengl/gl_rasterizer.h"
@@ -738,6 +739,59 @@ index 4cc7777f3..22201cdfe 100644
 +static std::array<Common::Vec2f, 128> web_fog_last;
 +static bool web_fog_valid = false;
 +static u32 web_lut_uploaded = 0, web_lut_skipped = 0;
++// While a game's new shaders still link in the background, the draws that need them are dropped. A
++// small effect may appear a moment late, but a picture without its background shows the clear
++// colour, or whatever the buffer held before (New Super Mario Bros. 2 draws both screens into the
++// same buffer without clearing it, so one screen appeared on the other). Such pictures are not
++// shown: each screen keeps its last good one for a while (--hold=0 turns this off).
++bool g_web_hold = true;
++extern bool g_web_program_pending;
++struct WebDrawCount {
++    u32 drawn = 0;
++    u32 dropped = 0;
++    u32 first_dropped = 0; // draws before the first dropped one
++    u32 size = 0;          // of the buffer, in bytes
++
++    u32 Total() const {
++        return drawn + dropped;
++    }
++    /// The background or a large part of the picture is missing.
++    bool Broken() const {
++        return dropped != 0 && (first_dropped < 3 || dropped * 4 >= Total());
++    }
++    /// Hardly anything to see: the background and at least half of the draws are missing.
++    bool Worthless() const {
++        return first_dropped < 3 && dropped * 2 >= Total();
++    }
++    /// Good enough to end a hold: nearly everything is there.
++    bool Recovered() const {
++        return dropped == 0 || (first_dropped >= 3 && dropped * 16 < Total());
++    }
++};
++// Draws into each colour buffer since it was last copied out, and those in each display buffer.
++static std::map<PAddr, WebDrawCount> web_target_draws;
++static std::map<PAddr, WebDrawCount> web_display_draws;
++// Games copy and show parts of a buffer, so addresses can point into one.
++static WebDrawCount* WebFindDraws(std::map<PAddr, WebDrawCount>& buffers, PAddr addr) {
++    auto it = buffers.upper_bound(addr);
++    if (it == buffers.begin()) {
++        return nullptr;
++    }
++    --it;
++    return addr - it->first < it->second.size ? &it->second : nullptr;
++}
++struct WebScreenHold {
++    VideoCore::SurfaceParams good{}; // where the last good picture was shown from
++    OGLTexture copy;
++    OGLFramebuffer read_fbo, draw_fbo;
++    u32 width = 0, height = 0;
++    Common::Rectangle<float> texcoords;
++    bool have_copy = false; // of the last good picture
++    bool holding = false;
++    bool gave_up = false;
++    std::chrono::steady_clock::time_point since;
++};
++static std::map<const void*, WebScreenHold> web_holds;
 +// Lighting/fog LUT uploads (--lut=N). 0: rows of one texture, as upstream's texel buffer; 1: only the
 +// first upload (diagnostic, wrong lighting); 2: every update fills a texture from a pool, so the
 +// GPU never has to update a texture that draws of the current frame still read (on Metal that
@@ -828,7 +882,7 @@ index 4cc7777f3..22201cdfe 100644
  #include "video_core/renderer_opengl/pica_to_gl.h"
  #include "video_core/renderer_opengl/renderer_opengl.h"
  #include "video_core/shader/generator/shader_gen.h"
-@@ -30,9 +179,18 @@ using VideoCore::SurfaceType;
+@@ -30,9 +233,18 @@ using VideoCore::SurfaceType;
  using namespace Common::Literals;
  using namespace Pica::Shader::Generator;
  
@@ -847,7 +901,7 @@ index 4cc7777f3..22201cdfe 100644
  constexpr std::size_t TEXTURE_BUFFER_SIZE = 2_MiB;
  
  GLenum MakePrimitiveMode(Pica::PipelineRegs::TriangleTopology topology) {
-@@ -67,6 +225,11 @@ GLenum MakeAttributeType(Pica::PipelineRegs::VertexAttributeFormat format) {
+@@ -67,6 +279,11 @@ GLenum MakeAttributeType(Pica::PipelineRegs::VertexAttributeFormat format) {
  [[nodiscard]] GLsizeiptr TextureBufferSize(const Driver& driver, bool is_lf) {
      // Use the smallest texel size from the texel views
      // which corresponds to GL_RG32F
@@ -859,7 +913,7 @@ index 4cc7777f3..22201cdfe 100644
      GLint max_texel_buffer_size;
      glGetIntegerv(GL_MAX_TEXTURE_BUFFER_SIZE, &max_texel_buffer_size);
      GLsizeiptr candidate = std::min<GLsizeiptr>(max_texel_buffer_size * 8ULL, TEXTURE_BUFFER_SIZE);
-@@ -90,8 +253,14 @@ RasterizerOpenGL::RasterizerOpenGL(Memory::MemorySystem& memory, Pica::PicaCore&
+@@ -90,8 +307,14 @@ RasterizerOpenGL::RasterizerOpenGL(Memory::MemorySystem& memory, Pica::PicaCore&
        vertex_buffer{driver, GL_ARRAY_BUFFER, VERTEX_BUFFER_SIZE},
        uniform_buffer{driver, GL_UNIFORM_BUFFER, UNIFORM_BUFFER_SIZE},
        index_buffer{driver, GL_ELEMENT_ARRAY_BUFFER, INDEX_BUFFER_SIZE},
@@ -874,7 +928,7 @@ index 4cc7777f3..22201cdfe 100644
  
      // Clipping plane 0 is always enabled for PICA fixed clip plane z <= 0
      state.clip_distance[0] = true;
-@@ -151,12 +320,33 @@ RasterizerOpenGL::RasterizerOpenGL(Memory::MemorySystem& memory, Pica::PicaCore&
+@@ -151,12 +374,33 @@ RasterizerOpenGL::RasterizerOpenGL(Memory::MemorySystem& memory, Pica::PicaCore&
      state.texture_buffer_lut_rg.texture_buffer = texture_buffer_lut_rg.handle;
      state.texture_buffer_lut_rgba.texture_buffer = texture_buffer_lut_rgba.handle;
      state.Apply();
@@ -908,7 +962,7 @@ index 4cc7777f3..22201cdfe 100644
  
      // Bind index buffer for hardware shader path
      state.draw.vertex_array = hw_vao.handle;
-@@ -165,9 +355,11 @@ RasterizerOpenGL::RasterizerOpenGL(Memory::MemorySystem& memory, Pica::PicaCore&
+@@ -165,9 +409,11 @@ RasterizerOpenGL::RasterizerOpenGL(Memory::MemorySystem& memory, Pica::PicaCore&
  
      glEnable(GL_BLEND);
  
@@ -920,7 +974,7 @@ index 4cc7777f3..22201cdfe 100644
  }
  
  RasterizerOpenGL::~RasterizerOpenGL() = default;
-@@ -379,6 +571,9 @@ void RasterizerOpenGL::SetupVertexArray(u8* array_ptr, GLintptr buffer_offset,
+@@ -379,6 +625,9 @@ void RasterizerOpenGL::SetupVertexArray(u8* array_ptr, GLintptr buffer_offset,
      state.Apply();
  
      std::array<bool, 16> enable_attributes{};
@@ -930,7 +984,7 @@ index 4cc7777f3..22201cdfe 100644
  
      for (const auto& loader : vertex_attributes.attribute_loaders) {
          if (loader.component_count == 0 || loader.byte_count == 0) {
-@@ -397,8 +592,46 @@ void RasterizerOpenGL::SetupVertexArray(u8* array_ptr, GLintptr buffer_offset,
+@@ -397,8 +646,46 @@ void RasterizerOpenGL::SetupVertexArray(u8* array_ptr, GLintptr buffer_offset,
                      GLint size = vertex_attributes.GetNumElements(attribute_index);
                      GLenum type = MakeAttributeType(vertex_attributes.GetFormat(attribute_index));
                      GLsizei stride = loader.byte_count;
@@ -977,7 +1031,7 @@ index 4cc7777f3..22201cdfe 100644
                      enable_attributes[input_reg] = true;
  
                      offset += vertex_attributes.GetStride(attribute_index);
-@@ -418,6 +651,15 @@ void RasterizerOpenGL::SetupVertexArray(u8* array_ptr, GLintptr buffer_offset,
+@@ -418,6 +705,15 @@ void RasterizerOpenGL::SetupVertexArray(u8* array_ptr, GLintptr buffer_offset,
          const u32 data_size = loader.byte_count * vertex_num;
  
          res_cache.FlushRegion(data_addr, data_size);
@@ -993,7 +1047,7 @@ index 4cc7777f3..22201cdfe 100644
          std::memcpy(array_ptr, memory.GetPhysicalPointer(data_addr), data_size);
  
          array_ptr += data_size;
-@@ -433,13 +675,31 @@ void RasterizerOpenGL::SetupVertexArray(u8* array_ptr, GLintptr buffer_offset,
+@@ -433,13 +729,31 @@ void RasterizerOpenGL::SetupVertexArray(u8* array_ptr, GLintptr buffer_offset,
              }
              hw_vao_enabled_attributes[i] = enable_attributes[i];
          }
@@ -1025,7 +1079,7 @@ index 4cc7777f3..22201cdfe 100644
              }
          }
      }
-@@ -506,20 +766,216 @@ bool RasterizerOpenGL::AccelerateDrawBatchInternal(bool is_indexed) {
+@@ -506,20 +820,216 @@ bool RasterizerOpenGL::AccelerateDrawBatchInternal(bool is_indexed) {
          return false;
      }
  
@@ -1244,7 +1298,7 @@ index 4cc7777f3..22201cdfe 100644
      if (is_indexed) {
          bool index_u16 = regs.pipeline.index_array.format != 0;
          std::size_t index_buffer_size = regs.pipeline.num_vertices * (index_u16 ? 2 : 1);
-@@ -546,6 +1002,7 @@ bool RasterizerOpenGL::AccelerateDrawBatchInternal(bool is_indexed) {
+@@ -546,6 +1056,7 @@ bool RasterizerOpenGL::AccelerateDrawBatchInternal(bool is_indexed) {
          glDrawArrays(primitive_mode, 0, regs.pipeline.num_vertices);
      }
      return true;
@@ -1252,7 +1306,7 @@ index 4cc7777f3..22201cdfe 100644
  }
  
  void RasterizerOpenGL::DrawTriangles() {
-@@ -555,8 +1012,13 @@ void RasterizerOpenGL::DrawTriangles() {
+@@ -555,8 +1066,13 @@ void RasterizerOpenGL::DrawTriangles() {
  }
  
  bool RasterizerOpenGL::Draw(bool accelerate, bool is_indexed) {
@@ -1266,7 +1320,7 @@ index 4cc7777f3..22201cdfe 100644
  
      SyncDrawState();
  
-@@ -628,6 +1090,12 @@ bool RasterizerOpenGL::Draw(bool accelerate, bool is_indexed) {
+@@ -628,6 +1144,12 @@ bool RasterizerOpenGL::Draw(bool accelerate, bool is_indexed) {
      // Sync and bind the texture surfaces
      SyncTextureUnits(framebuffer);
      state.Apply();
@@ -1279,7 +1333,7 @@ index 4cc7777f3..22201cdfe 100644
  
      // Sync and bind the shader
      curr_shader_manager->UseFragmentShader(regs, user_config);
-@@ -648,11 +1116,12 @@ bool RasterizerOpenGL::Draw(bool accelerate, bool is_indexed) {
+@@ -648,11 +1170,12 @@ bool RasterizerOpenGL::Draw(bool accelerate, bool is_indexed) {
          state.draw.vertex_buffer = vertex_buffer.GetHandle();
          curr_shader_manager->UseTrivialVertexShader();
          curr_shader_manager->UseTrivialGeometryShader();
@@ -1294,17 +1348,154 @@ index 4cc7777f3..22201cdfe 100644
               base_vertex += max_vertices) {
              const std::size_t vertices = std::min(max_vertices, vertex_batch.size() - base_vertex);
              const std::size_t vertex_size = vertices * sizeof(HardwareVertex);
-@@ -666,6 +1135,9 @@ bool RasterizerOpenGL::Draw(bool accelerate, bool is_indexed) {
+@@ -666,6 +1189,20 @@ bool RasterizerOpenGL::Draw(bool accelerate, bool is_indexed) {
          }
      }
  
 +#ifdef __EMSCRIPTEN__
 +    web_batch_scope.reset();
++    if (using_color_fb) {
++        const auto& fb = regs.framebuffer.framebuffer;
++        auto& target = web_target_draws[fb.GetColorBufferPhysicalAddress()];
++        target.size = fb.GetWidth() * fb.GetHeight() * 4;
++        if (!g_web_program_pending) {
++            target.drawn++;
++        } else if (target.dropped++ == 0) {
++            target.first_dropped = target.drawn;
++        }
++    }
++    g_web_program_pending = false;
 +#endif
      // Resolve after drawing, slow initial approach to ensure the MSAA and non-MSAA buffers are
      // always in sync
      if (framebuffer->color_id != VideoCore::SurfaceId{}) {
-@@ -930,10 +1402,99 @@ void RasterizerOpenGL::SyncAndUploadLUTsLF() {
+@@ -865,7 +1402,115 @@ void RasterizerOpenGL::ClearAll(bool flush) {
+     res_cache.ClearAll(flush);
+ }
+ 
++#ifdef __EMSCRIPTEN__
++void RasterizerOpenGL::WebKeepPicture(WebScreenHold& hold) {
++    if (hold.have_copy || hold.good.addr == 0) {
++        return;
++    }
++    const auto [surface_id, rect] =
++        res_cache.GetSurfaceSubRect(hold.good, VideoCore::ScaleMatch::Ignore, true);
++    if (!surface_id) {
++        return;
++    }
++    const u32 left = std::min(rect.left, rect.right);
++    const u32 bottom = std::min(rect.bottom, rect.top);
++    const u32 width = std::max(rect.left, rect.right) - left;
++    const u32 height = std::max(rect.bottom, rect.top) - bottom;
++    const OpenGLState prev_state = OpenGLState::GetCurState();
++    if (hold.width != width || hold.height != height) {
++        hold.copy.Release();
++        hold.copy.Create();
++        glActiveTexture(GL_TEXTURE0);
++        glBindTexture(GL_TEXTURE_2D, hold.copy.handle);
++        glTexStorage2D(GL_TEXTURE_2D, 1, GL_RGBA8, width, height);
++        glBindTexture(GL_TEXTURE_2D, prev_state.texture_units[0].texture_2d);
++        hold.width = width;
++        hold.height = height;
++    }
++    if (hold.read_fbo.handle == 0) {
++        hold.read_fbo.Create();
++        hold.draw_fbo.Create();
++    }
++    OpenGLState state = prev_state;
++    state.scissor.enabled = false;
++    state.draw.read_framebuffer = hold.read_fbo.handle;
++    state.draw.draw_framebuffer = hold.draw_fbo.handle;
++    state.Apply();
++    glFramebufferTexture2D(GL_READ_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D,
++                           res_cache.GetSurface(surface_id).Handle(), 0);
++    glFramebufferTexture2D(GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D,
++                           hold.copy.handle, 0);
++    glBlitFramebuffer(left, bottom, left + width, bottom + height, 0, 0, width, height,
++                      GL_COLOR_BUFFER_BIT, GL_NEAREST);
++    prev_state.Apply();
++    const float w = static_cast<float>(width), h = static_cast<float>(height);
++    hold.texcoords = Common::Rectangle<float>((rect.bottom - bottom) / h, (rect.left - left) / w,
++                                              (rect.top - bottom) / h, (rect.right - left) / w);
++    hold.have_copy = true;
++}
++
++bool RasterizerOpenGL::WebHoldScreen(const VideoCore::SurfaceParams& params,
++                                     ScreenInfo& screen_info) {
++    WebScreenHold& hold = web_holds[&screen_info];
++    const WebDrawCount* const draws = WebFindDraws(web_display_draws, params.addr);
++    const bool broken = draws && (hold.holding ? !draws->Recovered() : draws->Broken());
++    if (g_web_hold && broken && !hold.gave_up) {
++        const auto now = std::chrono::steady_clock::now();
++        if (!hold.holding) {
++            WebKeepPicture(hold);
++            hold.since = now;
++        }
++        // When much of the picture is there the game may already be playable: do not wait long.
++        const std::chrono::milliseconds max_hold{draws->Worthless() ? 20000 : 2000};
++        hold.holding = hold.have_copy && now - hold.since < max_hold;
++        if (hold.holding) {
++            screen_info.display_texture = hold.copy.handle;
++            screen_info.display_texcoords = hold.texcoords;
++            return true;
++        }
++        hold.gave_up = true;
++    }
++    if (hold.have_copy && hold.since != std::chrono::steady_clock::time_point{}) {
++        const auto held = std::chrono::steady_clock::now() - hold.since;
++        LOG_INFO(Render_OpenGL, "[hold] {} screen kept for {} ms until its shaders were ready{}",
++                 params.height == 400 ? "top" : "bottom",
++                 std::chrono::duration_cast<std::chrono::milliseconds>(held).count(),
++                 hold.gave_up ? " (gave up)" : "");
++    }
++    hold.since = {};
++    if (!broken) {
++        hold.gave_up = false;
++    }
++    hold.holding = false;
++    hold.have_copy = false;
++    hold.good = params;
++    return false;
++}
++#endif
++
+ bool RasterizerOpenGL::AccelerateDisplayTransfer(const Pica::DisplayTransferConfig& config) {
++#ifdef __EMSCRIPTEN__
++    {
++        WebDrawCount* const target =
++            WebFindDraws(web_target_draws, config.GetPhysicalInputAddress());
++        WebDrawCount draws = target ? *target : WebDrawCount{};
++        if (target) {
++            target->drawn = target->dropped = target->first_dropped = 0;
++        }
++        const PAddr out = config.GetPhysicalOutputAddress();
++        draws.size = config.output_width * config.output_height *
++                     Pica::BytesPerPixel(config.output_format);
++        if (g_web_hold && draws.Broken()) {
++            // About to overwrite a buffer: save the good picture a screen still shows from it.
++            for (auto& [screen, hold] : web_holds) {
++                if (hold.good.addr >= out && hold.good.addr - out < draws.size) {
++                    WebKeepPicture(hold);
++                }
++            }
++        }
++        web_display_draws[out] = draws;
++    }
++#endif
+     return res_cache.AccelerateDisplayTransfer(config);
+ }
+ 
+@@ -918,6 +1563,9 @@ bool RasterizerOpenGL::AccelerateDisplay(const Pica::FramebufferConfig& config,
+ 
+     screen_info.display_texture = src_surface.Handle();
+ 
++#ifdef __EMSCRIPTEN__
++    WebHoldScreen(src_params, screen_info);
++#endif
+     return true;
+ }
+ 
+@@ -930,10 +1578,99 @@ void RasterizerOpenGL::SyncAndUploadLUTsLF() {
          return;
      }
  
@@ -1404,7 +1595,7 @@ index 4cc7777f3..22201cdfe 100644
  
      if (invalidate) {
          pica.lighting.lut_dirty = pica.lighting.LutAllDirty;
-@@ -950,6 +1511,22 @@ void RasterizerOpenGL::SyncAndUploadLUTsLF() {
+@@ -950,6 +1687,22 @@ void RasterizerOpenGL::SyncAndUploadLUTsLF() {
          for (u32 i = 0; i < source_lut.size(); i++) {
              new_data[i] = {source_lut[i].ToFloat(), source_lut[i].DiffToFloat()};
          }
@@ -1427,7 +1618,7 @@ index 4cc7777f3..22201cdfe 100644
          fs_data.lighting_lut_offset[index / 4][index % 4] =
              static_cast<int>((offset + bytes_used) / sizeof(Common::Vec2f));
          fs_data_dirty = true;
-@@ -962,13 +1539,39 @@ void RasterizerOpenGL::SyncAndUploadLUTsLF() {
+@@ -962,13 +1715,39 @@ void RasterizerOpenGL::SyncAndUploadLUTsLF() {
          for (u32 i = 0; i < pica.fog.lut.size(); i++) {
              new_data[i] = {pica.fog.lut[i].ToFloat(), pica.fog.lut[i].DiffToFloat()};
          }
@@ -1467,7 +1658,7 @@ index 4cc7777f3..22201cdfe 100644
  }
  
  void RasterizerOpenGL::SyncAndUploadLUTs() {
-@@ -982,8 +1585,13 @@ void RasterizerOpenGL::SyncAndUploadLUTs() {
+@@ -982,8 +1761,13 @@ void RasterizerOpenGL::SyncAndUploadLUTs() {
      }
  
      std::size_t bytes_used = 0;
@@ -1481,7 +1672,7 @@ index 4cc7777f3..22201cdfe 100644
  
      if (invalidate) {
          pica.proctex.table_dirty = pica.proctex.TableAllDirty;
-@@ -1041,7 +1649,25 @@ void RasterizerOpenGL::SyncAndUploadLUTs() {
+@@ -1041,7 +1825,25 @@ void RasterizerOpenGL::SyncAndUploadLUTs() {
  
      pica.proctex.table_dirty = 0;
  
@@ -1500,14 +1691,14 @@ index 4cc7777f3..22201cdfe 100644
 +        glBindTexture(GL_TEXTURE_2D, texture_buffer_lut_rgba.handle);
 +        glTexSubImage2D(GL_TEXTURE_2D, 0, 0, y_rgba, 1024, rows_rgba, GL_RGBA, GL_FLOAT, buffer);
 +    }
-+    texture_buffer.Unmap(bytes_used);
-+#else
      texture_buffer.Unmap(bytes_used);
++#else
++    texture_buffer.Unmap(bytes_used);
 +#endif
  }
  
  void RasterizerOpenGL::UploadUniforms(bool accelerate_draw) {
-@@ -1062,18 +1688,31 @@ void RasterizerOpenGL::UploadUniforms(bool accelerate_draw) {
+@@ -1062,18 +1864,31 @@ void RasterizerOpenGL::UploadUniforms(bool accelerate_draw) {
      const auto [uniforms, offset, invalidate] =
          uniform_buffer.Map(uniform_size, uniform_buffer_alignment);
  
@@ -1543,7 +1734,7 @@ index 4cc7777f3..22201cdfe 100644
          fs_data_dirty = false;
          used_bytes += uniform_size_aligned_fs;
      }
-@@ -1082,8 +1721,7 @@ void RasterizerOpenGL::UploadUniforms(bool accelerate_draw) {
+@@ -1082,8 +1897,7 @@ void RasterizerOpenGL::UploadUniforms(bool accelerate_draw) {
          VSPicaUniformData vs_uniforms;
          vs_uniforms.SetFromRegs(pica.vs_setup);
          std::memcpy(uniforms + used_bytes, &vs_uniforms, sizeof(vs_uniforms));
@@ -1554,10 +1745,35 @@ index 4cc7777f3..22201cdfe 100644
          used_bytes += uniform_size_aligned_vs_pica;
      }
 diff --git a/src/video_core/renderer_opengl/gl_rasterizer.h b/src/video_core/renderer_opengl/gl_rasterizer.h
-index fef649e62..c945f95f4 100644
+index fef649e62..212acf349 100644
 --- a/src/video_core/renderer_opengl/gl_rasterizer.h
 +++ b/src/video_core/renderer_opengl/gl_rasterizer.h
-@@ -114,6 +114,30 @@ private:
+@@ -32,6 +32,10 @@ struct ScreenInfo;
+ class Driver;
+ class ShaderProgramManager;
+ 
++#ifdef __EMSCRIPTEN__
++struct WebScreenHold;
++#endif
++
+ class RasterizerOpenGL : public VideoCore::RasterizerAccelerated {
+ public:
+     explicit RasterizerOpenGL(Memory::MemorySystem& memory, Pica::PicaCore& pica,
+@@ -58,6 +62,13 @@ public:
+     bool AccelerateDrawBatch(bool is_indexed) override;
+ 
+ private:
++#ifdef __EMSCRIPTEN__
++    /// Copies the last good picture of a screen before the game overwrites it.
++    void WebKeepPicture(WebScreenHold& hold);
++    /// Shows the last good picture instead of one that misses too many draws.
++    bool WebHoldScreen(const VideoCore::SurfaceParams& params, ScreenInfo& screen_info);
++#endif
++
+     /// Syncs pipeline state from PICA registers
+     void SyncDrawState();
+ 
+@@ -114,6 +125,30 @@ private:
      OGLVertexArray sw_vao; // VAO for software shader draw
      OGLVertexArray hw_vao; // VAO for hardware shader / accelerate draw
      std::array<bool, 16> hw_vao_enabled_attributes{};
@@ -1629,7 +1845,7 @@ index 3dae1fd1f..c2ac2af47 100644
          return;
  
 diff --git a/src/video_core/renderer_opengl/gl_shader_manager.cpp b/src/video_core/renderer_opengl/gl_shader_manager.cpp
-index 411b7624c..0ee2b4676 100644
+index 411b7624c..18772466d 100644
 --- a/src/video_core/renderer_opengl/gl_shader_manager.cpp
 +++ b/src/video_core/renderer_opengl/gl_shader_manager.cpp
 @@ -3,12 +3,15 @@
@@ -1658,7 +1874,7 @@ index 411b7624c..0ee2b4676 100644
  #include "video_core/shader/generator/glsl_fs_shader_gen.h"
  #include "video_core/shader/generator/glsl_shader_gen.h"
  #include "video_core/shader/generator/profile.h"
-@@ -25,8 +30,26 @@
+@@ -25,8 +30,31 @@
  using namespace Pica::Shader::Generator;
  using Pica::Shader::FSConfig;
  
@@ -1668,6 +1884,11 @@ index 411b7624c..0ee2b4676 100644
 +
  namespace OpenGL {
  
++#ifdef __EMSCRIPTEN__
++// The last draw was dropped because its program is still linking (read by the rasterizer).
++bool g_web_program_pending = false;
++#endif
++
 +#ifdef __EMSCRIPTEN__
 +// GAEMBOY web: logs shader work that takes long enough to show up as a hitch.
 +static double WebShaderNow() {
@@ -1685,7 +1906,7 @@ index 411b7624c..0ee2b4676 100644
  static u64 GetUniqueIdentifier(const Pica::RegsInternal& regs, const ProgramCode& code) {
      std::size_t hash = 0;
      u64 regs_uid =
-@@ -69,6 +92,9 @@ static OGLProgram GeneratePrecompiledProgram(const ShaderDiskCacheDump& dump,
+@@ -69,6 +97,9 @@ static OGLProgram GeneratePrecompiledProgram(const ShaderDiskCacheDump& dump,
  }
  
  static std::set<GLenum> GetSupportedFormats() {
@@ -1695,25 +1916,25 @@ index 411b7624c..0ee2b4676 100644
      std::set<GLenum> supported_formats;
  
      GLint num_formats{};
-@@ -165,8 +191,17 @@ public:
+@@ -165,8 +196,17 @@ public:
          OGLShaderStage& cached_shader = iter->second;
          std::optional<std::string> result{};
          if (new_shader) {
 +#ifdef __EMSCRIPTEN__
 +            double t0 = WebShaderNow();
-+            result = CodeGenerator(config, args...);
+             result = CodeGenerator(config, args...);
 +            WebShaderTime("fs generate", t0, result->size());
 +            t0 = WebShaderNow();
-+            cached_shader.Create(result->c_str(), ShaderType);
+             cached_shader.Create(result->c_str(), ShaderType);
 +            WebShaderTime("fs create", t0, result->size());
 +#else
-             result = CodeGenerator(config, args...);
-             cached_shader.Create(result->c_str(), ShaderType);
++            result = CodeGenerator(config, args...);
++            cached_shader.Create(result->c_str(), ShaderType);
 +#endif
          }
          return {iter->first, cached_shader.GetHandle(), std::move(result)};
      }
-@@ -205,7 +240,13 @@ public:
+@@ -205,7 +245,13 @@ public:
          const size_t key_hash = key.Hash();
          auto map_it = shader_map.find(key_hash);
          if (map_it == shader_map.end()) {
@@ -1727,7 +1948,7 @@ index 411b7624c..0ee2b4676 100644
              if (program.empty()) {
                  shader_map[key_hash] = nullptr;
                  return {0, 0, std::nullopt};
-@@ -216,7 +257,13 @@ public:
+@@ -216,7 +262,13 @@ public:
              OGLShaderStage& cached_shader = iter->second;
              if (new_shader) {
                  result = std::move(program);
@@ -1741,7 +1962,7 @@ index 411b7624c..0ee2b4676 100644
              }
              shader_map[key_hash] = &cached_shader;
              return {key_hash, cached_shader.GetHandle(), std::move(result)};
-@@ -287,6 +334,9 @@ public:
+@@ -287,6 +339,9 @@ public:
              .has_gl_nv_fragment_shader_barycentric = false,
              .is_vulkan = false,
          };
@@ -1751,7 +1972,7 @@ index 411b7624c..0ee2b4676 100644
      }
  
      struct ShaderTuple {
-@@ -326,6 +376,12 @@ public:
+@@ -326,6 +381,12 @@ public:
  
      FragmentShaders fragment_shaders;
      std::unordered_map<u64, OGLProgram> program_cache;
@@ -1764,7 +1985,7 @@ index 411b7624c..0ee2b4676 100644
      OGLPipeline pipeline;
      ShaderDiskCache disk_cache;
  
-@@ -335,13 +391,38 @@ public:
+@@ -335,13 +396,38 @@ public:
  
          // Enable the geometry-shader only if we are actually doing per-fragment lighting
          // and care about proper quaternions. Otherwise just use standard vertex+fragment shaders.
@@ -1803,7 +2024,7 @@ index 411b7624c..0ee2b4676 100644
  
          return res;
      }
-@@ -360,6 +441,37 @@ bool ShaderProgramManager::UseProgrammableVertexShader(const Pica::RegsInternal&
+@@ -360,6 +446,37 @@ bool ShaderProgramManager::UseProgrammableVertexShader(const Pica::RegsInternal&
                                                         bool accurate_mul) {
  
      PicaVSConfig config{regs, setup};
@@ -1841,7 +2062,7 @@ index 411b7624c..0ee2b4676 100644
      ExtraVSConfig extra = impl->CalcExtraConfig(config, accurate_mul);
  
      auto [hash, handle, result] = impl->programmable_vertex_shaders.Get(config, extra, setup);
-@@ -396,9 +508,16 @@ void ShaderProgramManager::UseFixedGeometryShader(const Pica::RegsInternal& regs
+@@ -396,9 +513,16 @@ void ShaderProgramManager::UseFixedGeometryShader(const Pica::RegsInternal& regs
          .separable_shader = impl->separable,
      };
  
@@ -1858,7 +2079,7 @@ index 411b7624c..0ee2b4676 100644
  }
  
  void ShaderProgramManager::UseTrivialGeometryShader() {
-@@ -422,7 +541,7 @@ void ShaderProgramManager::UseFragmentShader(const Pica::RegsInternal& regs,
+@@ -422,7 +546,7 @@ void ShaderProgramManager::UseFragmentShader(const Pica::RegsInternal& regs,
      }
  }
  
@@ -1867,7 +2088,7 @@ index 411b7624c..0ee2b4676 100644
      if (impl->separable) {
          if (driver.HasBug(DriverBug::ShaderStageChangeFreeze)) {
              glUseProgramStages(
-@@ -438,6 +557,62 @@ void ShaderProgramManager::ApplyTo(OpenGLState& state, bool accurate_mul) {
+@@ -438,6 +562,64 @@ void ShaderProgramManager::ApplyTo(OpenGLState& state, bool accurate_mul) {
      } else {
          const u64 unique_identifier = impl->current.GetConfigHash();
          OGLProgram& cached_program = impl->program_cache[unique_identifier];
@@ -1906,6 +2127,7 @@ index 411b7624c..0ee2b4676 100644
 +                // fallback is preferred over a gameplay stall.
 +                constexpr std::chrono::milliseconds poll_interval{16};
 +                const auto now = std::chrono::steady_clock::now();
++                g_web_program_pending = true; // unless it turns out to be ready below
 +                if (now - pending->second < poll_interval) {
 +                    return false;
 +                }
@@ -1918,6 +2140,7 @@ index 411b7624c..0ee2b4676 100644
 +                                                    fmt::format("{:016x}", unique_identifier));
 +                WebShaderTime("program finalize", fin0);
 +                impl->pending_programs.erase(cached_program.handle);
++                g_web_program_pending = false;
 +                if (!linked) {
 +                    impl->failed_programs.insert(cached_program.handle);
 +                    return false;
@@ -1930,7 +2153,7 @@ index 411b7624c..0ee2b4676 100644
          if (cached_program.handle == 0) {
              cached_program.Create(false,
                                    std::array{impl->current.vs, impl->current.gs, impl->current.fs});
-@@ -446,6 +621,7 @@ void ShaderProgramManager::ApplyTo(OpenGLState& state, bool accurate_mul) {
+@@ -446,6 +628,7 @@ void ShaderProgramManager::ApplyTo(OpenGLState& state, bool accurate_mul) {
          }
          state.draw.shader_program = cached_program.handle;
      }
@@ -1938,7 +2161,7 @@ index 411b7624c..0ee2b4676 100644
  }
  
  u64 ShaderProgramManager::GetProgramID() const {
-@@ -598,6 +774,10 @@ void ShaderProgramManager::LoadDiskCache(const std::atomic_bool& stop_loading,
+@@ -598,6 +781,10 @@ void ShaderProgramManager::LoadDiskCache(const std::atomic_bool& stop_loading,
      if (compilation_failed) {
          // Invalidate the precompiled cache if a shader dumped shader was rejected
          impl->program_cache.clear();

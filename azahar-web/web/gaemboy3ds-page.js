@@ -389,6 +389,8 @@ function boot(file) {
   if (new URLSearchParams(location.search).get('timing') === '2') extraArgs.push('--timing=2');
   { const lut = new URLSearchParams(location.search).get('lut');
     extraArgs.push(`--lut=${/^[0-2]$/.test(lut || '') ? lut : 3}`); }
+  // ?hold=0 shows pictures whose background still waits for its shader (default: keep the last one).
+  if (new URLSearchParams(location.search).get('hold') === '0') extraArgs.push('--hold=0');
   // ?shaders=sync disables background shader linking (default: async, draws skipped until ready).
   if (new URLSearchParams(location.search).get('shaders') === 'sync') extraArgs.push('--shaders=sync');
   let offscreen = null;

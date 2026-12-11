@@ -55,6 +55,7 @@ extern int g_web_int_attribs; // gl_shader_util.cpp
 extern int g_web_prime;       // gl_shader_util.cpp
 extern int g_web_index16;     // gl_rasterizer.cpp
 extern int g_web_lut_mode;    // gl_rasterizer.cpp
+extern bool g_web_hold;       // gl_rasterizer.cpp
 extern std::string g_web_shader_cache_id; // gl_shader_util.cpp
 struct WebShaderStats {
     int warmup_total;
@@ -809,6 +810,7 @@ int main(int argc, char** argv) {
         if (std::strcmp(argv[i], "--prime=0") == 0) OpenGL::g_web_prime = 0;
         if (std::strncmp(argv[i], "--idx16=", 8) == 0) OpenGL::g_web_index16 = std::atoi(argv[i] + 8);
         if (std::strcmp(argv[i], "--timing=2") == 0) VideoCore::WebTiming::per_draw = true;
+        if (std::strcmp(argv[i], "--hold=0") == 0) OpenGL::g_web_hold = false;
         if (std::strncmp(argv[i], "--lut=", 6) == 0) OpenGL::g_web_lut_mode = std::atoi(argv[i] + 6);
         if (std::strncmp(argv[i], "--shader-cache-id=", 18) == 0) {
             // Hex only: it becomes part of a file name.
