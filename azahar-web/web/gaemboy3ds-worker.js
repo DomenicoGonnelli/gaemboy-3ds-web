@@ -583,6 +583,31 @@ function slotPath(slot) {
   return `${stateDir()}/slot-${slot}.gb3dsstate`;
 }
 
+// The moment the graphics were lost, kept until the game runs again (in this page or a later visit).
+const recoveryPath = () => `${stateDir()}/recovery.gb3dsstate`;
+function saveRecovery() {
+  if (!mod || storageError) return false;
+  ensurePath(mod.FS, stateDir());
+  const t0 = performance.now();
+  const ok = !!callWithStrings([recoveryPath()], (name) => mod._gb3ds_save_state_file(name));
+  if (!ok && mod.FS.analyzePath(recoveryPath()).exists) mod.FS.unlink(recoveryPath());
+  logLine(`[gaemboy] stato dopo l'interruzione della grafica ${ok ? 'salvato' : 'non disponibile'} (${(performance.now() - t0).toFixed(0)} ms)`);
+  return ok;
+}
+// True if the game continued from such a moment. It is used once, so a bad one cannot block the game.
+function loadRecovery() {
+  const path = recoveryPath();
+  if (!mod.FS.analyzePath(path).exists) return false;
+  let ok = false;
+  try {
+    ok = !!callWithStrings([path], (name) => mod._gb3ds_load_state_file(name));
+  } finally {
+    mod.FS.unlink(path);
+  }
+  logLine(`[gaemboy] ${ok ? 'ripresa dal' : 'impossibile caricare il'} momento in cui la grafica si è interrotta`);
+  return ok;
+}
+
 function listSlots() {
   return Array.from({ length: SLOT_COUNT }, (_, index) => {
     const slot = index + 1;
@@ -818,8 +843,22 @@ self.onmessage = async ({ data }) => {
     // Without a context the core cannot run (it stops and reports an error every frame): stop the
     // frame loop and store the game's own saves now, so a reload continues from them.
     loop.stopped = true;
-    syncSaves('contesto WebGL perso').catch((err) => logLine(`[gaemboy] sincronizzazione fallita: ${err}`));
     post('context-lost');
+    // Keep the exact moment too: the page starts a new emulator that continues from it.
+    const save = async () => {
+      let ok = false;
+      try {
+        ok = saveRecovery();
+      } catch (err) {
+        logLine(`[gaemboy] stato dopo l'interruzione della grafica non salvato: ${err}`);
+      }
+      await syncSaves('contesto WebGL perso').catch((err) => {
+        ok = false;
+        logLine(`[gaemboy] sincronizzazione fallita: ${err}`);
+      });
+      post('context-saved', { ok });
+    };
+    commandQueue = commandQueue.then(save, save);
   });
   try {
     gameKey = await fingerprint(file);
@@ -875,6 +914,11 @@ self.onmessage = async ({ data }) => {
       loopStats: loop.stats,
     });
     if (!storageError && Atomics.load(new Int32Array(mod.wasmMemory.buffer), mod._gb3ds_state() >> 2) === 2) {
+      try {
+        if (loadRecovery()) post('recovered');
+      } catch (err) {
+        logLine(`[gaemboy] impossibile riprendere dall'interruzione della grafica: ${err}`);
+      }
       try {
         restoreCheats();
       } catch (err) {

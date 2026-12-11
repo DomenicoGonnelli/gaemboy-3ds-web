@@ -467,10 +467,21 @@ index 6e50e1178..9c1ab4362 100644
          signal_interrupt(Service::GSP::InterruptId::P3D, delay_generator.CalculateAndResetDelay());
          return;
 diff --git a/src/video_core/rasterizer_cache/rasterizer_cache.h b/src/video_core/rasterizer_cache/rasterizer_cache.h
-index 7313f0d48..d8feb45df 100644
+index 7313f0d48..299735f13 100644
 --- a/src/video_core/rasterizer_cache/rasterizer_cache.h
 +++ b/src/video_core/rasterizer_cache/rasterizer_cache.h
-@@ -137,7 +137,15 @@ void RasterizerCache<T>::RunGarbageCollector() {
+@@ -23,6 +23,10 @@
+ 
+ namespace VideoCore {
+ 
++#ifdef __EMSCRIPTEN__
++bool WebContextLost(); // gl_texture_runtime.cpp
++#endif
++
+ MICROPROFILE_DECLARE(RasterizerCache_CopySurface);
+ MICROPROFILE_DECLARE(RasterizerCache_UploadSurface);
+ MICROPROFILE_DECLARE(RasterizerCache_DownloadSurface);
+@@ -137,7 +141,15 @@ void RasterizerCache<T>::RunGarbageCollector() {
          // Tick-values less than or equal to the current resource-tick are possibly still in-use.
          // Tick-values larger than the current resource-tick are not being utilized anymore and can
          // be safely deleted.
@@ -486,6 +497,20 @@ index 7313f0d48..d8feb45df 100644
              // Resource is still in-use, skip deletion
              it++;
              continue;
+@@ -1242,6 +1254,13 @@ bool RasterizerCache<T>::UploadCustomSurface(SurfaceId surface_id, SurfaceInterv
+ template <class T>
+ void RasterizerCache<T>::DownloadSurface(Surface& surface, SurfaceInterval interval) {
+     MICROPROFILE_SCOPE(RasterizerCache_DownloadSurface);
++#ifdef __EMSCRIPTEN__
++    // Nothing can be read from a lost context: keep the older data the game's memory has, so that
++    // the state saved to continue after the loss holds no garbage.
++    if (WebContextLost()) {
++        return;
++    }
++#endif
+ 
+     const SurfaceParams flush_info = surface.FromInterval(interval);
+     const u32 flush_start = boost::icl::first(interval);
 diff --git a/src/video_core/renderer_opengl/gl_blit_helper.cpp b/src/video_core/renderer_opengl/gl_blit_helper.cpp
 index 6f3de4eca..132f6f3ab 100644
 --- a/src/video_core/renderer_opengl/gl_blit_helper.cpp
@@ -1845,7 +1870,7 @@ index 3dae1fd1f..c2ac2af47 100644
          return;
  
 diff --git a/src/video_core/renderer_opengl/gl_shader_manager.cpp b/src/video_core/renderer_opengl/gl_shader_manager.cpp
-index 411b7624c..18772466d 100644
+index 411b7624c..f4824a270 100644
 --- a/src/video_core/renderer_opengl/gl_shader_manager.cpp
 +++ b/src/video_core/renderer_opengl/gl_shader_manager.cpp
 @@ -3,12 +3,15 @@
@@ -1874,7 +1899,7 @@ index 411b7624c..18772466d 100644
  #include "video_core/shader/generator/glsl_fs_shader_gen.h"
  #include "video_core/shader/generator/glsl_shader_gen.h"
  #include "video_core/shader/generator/profile.h"
-@@ -25,8 +30,31 @@
+@@ -25,8 +30,35 @@
  using namespace Pica::Shader::Generator;
  using Pica::Shader::FSConfig;
  
@@ -1887,6 +1912,10 @@ index 411b7624c..18772466d 100644
 +#ifdef __EMSCRIPTEN__
 +// The last draw was dropped because its program is still linking (read by the rasterizer).
 +bool g_web_program_pending = false;
++// Most links requested by the game that may run at once (0 = no limit). A new scene asks for a dozen;
++// all at once they keep every CPU core busy and starve the browser's GPU process, which the browser
++// then restarts (the WebGL context is lost).
++int g_web_max_links = 4;
 +#endif
 +
 +#ifdef __EMSCRIPTEN__
@@ -1906,7 +1935,7 @@ index 411b7624c..18772466d 100644
  static u64 GetUniqueIdentifier(const Pica::RegsInternal& regs, const ProgramCode& code) {
      std::size_t hash = 0;
      u64 regs_uid =
-@@ -69,6 +97,9 @@ static OGLProgram GeneratePrecompiledProgram(const ShaderDiskCacheDump& dump,
+@@ -69,6 +101,9 @@ static OGLProgram GeneratePrecompiledProgram(const ShaderDiskCacheDump& dump,
  }
  
  static std::set<GLenum> GetSupportedFormats() {
@@ -1916,25 +1945,25 @@ index 411b7624c..18772466d 100644
      std::set<GLenum> supported_formats;
  
      GLint num_formats{};
-@@ -165,8 +196,17 @@ public:
+@@ -165,8 +200,17 @@ public:
          OGLShaderStage& cached_shader = iter->second;
          std::optional<std::string> result{};
          if (new_shader) {
 +#ifdef __EMSCRIPTEN__
 +            double t0 = WebShaderNow();
-             result = CodeGenerator(config, args...);
++            result = CodeGenerator(config, args...);
 +            WebShaderTime("fs generate", t0, result->size());
 +            t0 = WebShaderNow();
-             cached_shader.Create(result->c_str(), ShaderType);
++            cached_shader.Create(result->c_str(), ShaderType);
 +            WebShaderTime("fs create", t0, result->size());
 +#else
-+            result = CodeGenerator(config, args...);
-+            cached_shader.Create(result->c_str(), ShaderType);
+             result = CodeGenerator(config, args...);
+             cached_shader.Create(result->c_str(), ShaderType);
 +#endif
          }
          return {iter->first, cached_shader.GetHandle(), std::move(result)};
      }
-@@ -205,7 +245,13 @@ public:
+@@ -205,7 +249,13 @@ public:
          const size_t key_hash = key.Hash();
          auto map_it = shader_map.find(key_hash);
          if (map_it == shader_map.end()) {
@@ -1948,21 +1977,21 @@ index 411b7624c..18772466d 100644
              if (program.empty()) {
                  shader_map[key_hash] = nullptr;
                  return {0, 0, std::nullopt};
-@@ -216,7 +262,13 @@ public:
+@@ -216,7 +266,13 @@ public:
              OGLShaderStage& cached_shader = iter->second;
              if (new_shader) {
                  result = std::move(program);
 +#ifdef __EMSCRIPTEN__
 +                const double t0 = WebShaderNow();
-+                cached_shader.Create((*result).c_str(), ShaderType);
+                 cached_shader.Create((*result).c_str(), ShaderType);
 +                WebShaderTime("vs create", t0, result->size());
 +#else
-                 cached_shader.Create((*result).c_str(), ShaderType);
++                cached_shader.Create((*result).c_str(), ShaderType);
 +#endif
              }
              shader_map[key_hash] = &cached_shader;
              return {key_hash, cached_shader.GetHandle(), std::move(result)};
-@@ -287,6 +339,9 @@ public:
+@@ -287,6 +343,9 @@ public:
              .has_gl_nv_fragment_shader_barycentric = false,
              .is_vulkan = false,
          };
@@ -1972,7 +2001,7 @@ index 411b7624c..18772466d 100644
      }
  
      struct ShaderTuple {
-@@ -326,6 +381,12 @@ public:
+@@ -326,6 +385,12 @@ public:
  
      FragmentShaders fragment_shaders;
      std::unordered_map<u64, OGLProgram> program_cache;
@@ -1985,7 +2014,7 @@ index 411b7624c..18772466d 100644
      OGLPipeline pipeline;
      ShaderDiskCache disk_cache;
  
-@@ -335,13 +396,38 @@ public:
+@@ -335,13 +400,38 @@ public:
  
          // Enable the geometry-shader only if we are actually doing per-fragment lighting
          // and care about proper quaternions. Otherwise just use standard vertex+fragment shaders.
@@ -2024,7 +2053,7 @@ index 411b7624c..18772466d 100644
  
          return res;
      }
-@@ -360,6 +446,37 @@ bool ShaderProgramManager::UseProgrammableVertexShader(const Pica::RegsInternal&
+@@ -360,6 +450,37 @@ bool ShaderProgramManager::UseProgrammableVertexShader(const Pica::RegsInternal&
                                                         bool accurate_mul) {
  
      PicaVSConfig config{regs, setup};
@@ -2062,7 +2091,7 @@ index 411b7624c..18772466d 100644
      ExtraVSConfig extra = impl->CalcExtraConfig(config, accurate_mul);
  
      auto [hash, handle, result] = impl->programmable_vertex_shaders.Get(config, extra, setup);
-@@ -396,9 +513,16 @@ void ShaderProgramManager::UseFixedGeometryShader(const Pica::RegsInternal& regs
+@@ -396,9 +517,16 @@ void ShaderProgramManager::UseFixedGeometryShader(const Pica::RegsInternal& regs
          .separable_shader = impl->separable,
      };
  
@@ -2079,7 +2108,7 @@ index 411b7624c..18772466d 100644
  }
  
  void ShaderProgramManager::UseTrivialGeometryShader() {
-@@ -422,7 +546,7 @@ void ShaderProgramManager::UseFragmentShader(const Pica::RegsInternal& regs,
+@@ -422,7 +550,7 @@ void ShaderProgramManager::UseFragmentShader(const Pica::RegsInternal& regs,
      }
  }
  
@@ -2088,7 +2117,7 @@ index 411b7624c..18772466d 100644
      if (impl->separable) {
          if (driver.HasBug(DriverBug::ShaderStageChangeFreeze)) {
              glUseProgramStages(
-@@ -438,6 +562,64 @@ void ShaderProgramManager::ApplyTo(OpenGLState& state, bool accurate_mul) {
+@@ -438,6 +566,70 @@ void ShaderProgramManager::ApplyTo(OpenGLState& state, bool accurate_mul) {
      } else {
          const u64 unique_identifier = impl->current.GetConfigHash();
          OGLProgram& cached_program = impl->program_cache[unique_identifier];
@@ -2108,6 +2137,11 @@ index 411b7624c..18772466d 100644
 +                g_web_shader_compiling = static_cast<int>(recent);
 +                PumpWebShaderWarmup(recent > 0);
 +            }
++            if (cached_program.handle == 0 && g_web_max_links > 0 &&
++                g_web_shader_compiling >= g_web_max_links) {
++                g_web_program_pending = true;
++                return false; // asked again at the next draw that needs it
++            }
 +            if (cached_program.handle == 0) {
 +                const double t0 = WebShaderNow();
 +                cached_program.handle = LoadProgramDeferred(
@@ -2116,6 +2150,7 @@ index 411b7624c..18772466d 100644
 +                if (!TakeWebProgramReady(cached_program.handle)) {
 +                    impl->pending_programs.emplace(cached_program.handle,
 +                                                   std::chrono::steady_clock::time_point{});
++                    g_web_shader_compiling++;
 +                }
 +            }
 +            if (impl->failed_programs.contains(cached_program.handle)) {
@@ -2153,7 +2188,7 @@ index 411b7624c..18772466d 100644
          if (cached_program.handle == 0) {
              cached_program.Create(false,
                                    std::array{impl->current.vs, impl->current.gs, impl->current.fs});
-@@ -446,6 +628,7 @@ void ShaderProgramManager::ApplyTo(OpenGLState& state, bool accurate_mul) {
+@@ -446,6 +638,7 @@ void ShaderProgramManager::ApplyTo(OpenGLState& state, bool accurate_mul) {
          }
          state.draw.shader_program = cached_program.handle;
      }
@@ -2161,7 +2196,7 @@ index 411b7624c..18772466d 100644
  }
  
  u64 ShaderProgramManager::GetProgramID() const {
-@@ -598,6 +781,10 @@ void ShaderProgramManager::LoadDiskCache(const std::atomic_bool& stop_loading,
+@@ -598,6 +791,10 @@ void ShaderProgramManager::LoadDiskCache(const std::atomic_bool& stop_loading,
      if (compilation_failed) {
          // Invalidate the precompiled cache if a shader dumped shader was rejected
          impl->program_cache.clear();
@@ -2189,10 +2224,10 @@ index 024e6c8ee..df2f6275e 100644
      u64 GetProgramID() const;
  
 diff --git a/src/video_core/renderer_opengl/gl_shader_util.cpp b/src/video_core/renderer_opengl/gl_shader_util.cpp
-index 8f022132d..c59fc8ee9 100644
+index 8f022132d..a52146069 100644
 --- a/src/video_core/renderer_opengl/gl_shader_util.cpp
 +++ b/src/video_core/renderer_opengl/gl_shader_util.cpp
-@@ -2,18 +2,831 @@
+@@ -2,18 +2,869 @@
  // Licensed under GPLv2 or any later version
  // Refer to the misc/licenses/gplv2.txt file included.
  
@@ -2225,11 +2260,31 @@ index 8f022132d..c59fc8ee9 100644
 +        if (!gl) return 0;
 +        var ext = gl.getExtension('WEBGL_debug_renderer_info');
 +        var name = String(gl.getParameter(ext ? ext.UNMASKED_RENDERER_WEBGL : gl.RENDERER));
-+        return /Direct3D|D3D11|D3D9/i.test(name) ? 1 : 0;
++        if (/Direct3D|D3D11|D3D9/i.test(name)) return 1;
++        if (/OpenGL|Vulkan|Metal|SwiftShader/i.test(name)) return 0;
++        // Brave and others hide the name ("Brave"): a wrong answer here costs the WebGL context (see
++        // WebUsesIntegerVertexInputs), so look at what the browser turns a shader into.
++        var debug = gl.getExtension('WEBGL_debug_shaders');
++        if (debug) {
++            var shader = gl.createShader(gl.VERTEX_SHADER);
++            gl.shaderSource(shader, 'void main() { gl_Position = vec4(0.0); }');
++            gl.compileShader(shader);
++            var text = String(debug.getTranslatedShaderSource(shader) || "");
++            gl.deleteShader(shader);
++            if (/HLSL|float4/.test(text)) return 1;
++            if (/gl_Position/.test(text)) return 0;
++        }
++        return /Windows/.test(navigator.userAgent) ? 1 : 0;
 +    } catch (e) {
 +        return 0;
 +    }
 +});
++#endif
++
++#ifdef __EMSCRIPTEN__
++namespace VideoCore {
++bool WebContextLost(); // gl_texture_runtime.cpp
++}
 +#endif
 +
  namespace OpenGL {
@@ -2444,6 +2499,9 @@ index 8f022132d..c59fc8ee9 100644
 +}
 +
 +void LogAttachedShaderErrors(GLuint program_id, const std::string& debug_name) {
++    if (VideoCore::WebContextLost()) {
++        return;
++    }
 +    std::array<GLuint, 4> attached{};
 +    GLsizei count = 0;
 +    glGetAttachedShaders(program_id, static_cast<GLsizei>(attached.size()), &count,
@@ -2715,6 +2773,18 @@ index 8f022132d..c59fc8ee9 100644
 +    if (rewrite_cache) {
 +        LOG_WARNING(Render_OpenGL, "Ignoring truncated web shader cache entry");
 +    }
++    // Lists made while Direct3D was not recognised (Brave hides it) hold the other form of every
++    // shader, which is never asked for again.
++    if (WebUsesIntegerVertexInputs() &&
++        std::any_of(sources.begin(), sources.end(), [](const std::string& source) {
++            return source.find("switch (jmp_to)") != std::string::npos;
++        })) {
++        LOG_INFO(Render_OpenGL, "Dropping {} stored shader programs made for another renderer",
++                 web_shader_cache_entries.size());
++        web_shader_cache_entries.clear();
++        web_saved_programs.clear();
++        rewrite_cache = true;
++    }
 +    while (web_shader_cache_entries.size() > WEB_SHADER_CACHE_MAX_ENTRIES) {
 +        web_saved_programs.erase(web_shader_cache_entries.front().key);
 +        web_shader_cache_entries.erase(web_shader_cache_entries.begin());
@@ -2794,6 +2864,9 @@ index 8f022132d..c59fc8ee9 100644
 +bool IsProgramLinkDone(GLuint program_id) {
 +    if (!HasParallelShaderCompile()) {
 +        return true;
++    }
++    if (VideoCore::WebContextLost()) {
++        return false; // every query would fail; the page restarts the emulator
 +    }
 +    GLint done = GL_TRUE;
 +    glGetProgramiv(program_id, GL_COMPLETION_STATUS_KHR, &done);
@@ -3024,7 +3097,7 @@ index 8f022132d..c59fc8ee9 100644
      std::string preamble;
      if (GLES) {
          preamble = R"(#version 320 es
-@@ -29,6 +842,7 @@ GLuint LoadShader(std::string_view source, GLenum type, const std::string& debug
+@@ -29,6 +880,7 @@ GLuint LoadShader(std::string_view source, GLenum type, const std::string& debug
      } else {
          preamble = "#version 430 core\n";
      }
@@ -3032,7 +3105,7 @@ index 8f022132d..c59fc8ee9 100644
  
      std::string_view debug_type;
      switch (type) {
-@@ -57,8 +871,16 @@ GLuint LoadShader(std::string_view source, GLenum type, const std::string& debug
+@@ -57,8 +909,16 @@ GLuint LoadShader(std::string_view source, GLenum type, const std::string& debug
      }
  
      glShaderSource(shader_id, static_cast<GLsizei>(src_arr.size()), src_arr.data(), lengths.data());
@@ -3049,7 +3122,7 @@ index 8f022132d..c59fc8ee9 100644
  
      GLint result = GL_FALSE;
      GLint info_log_length;
-@@ -96,11 +918,15 @@ GLuint LoadProgram(bool separable_program, std::span<const GLuint> shaders,
+@@ -96,11 +956,15 @@ GLuint LoadProgram(bool separable_program, std::span<const GLuint> shaders,
          }
      }
  
@@ -3065,7 +3138,7 @@ index 8f022132d..c59fc8ee9 100644
      glLinkProgram(program_id);
  
      // Check the program
-@@ -122,6 +948,18 @@ GLuint LoadProgram(bool separable_program, std::span<const GLuint> shaders,
+@@ -122,6 +986,18 @@ GLuint LoadProgram(bool separable_program, std::span<const GLuint> shaders,
          LOG_ERROR(Render_OpenGL, "Error linking shader {}: No log produced.", debug_name);
      }
  
@@ -3501,10 +3574,27 @@ index 8b3e29f6b..e7a03cd72 100644
  
      GLintptr buffer_pos = 0;
 diff --git a/src/video_core/renderer_opengl/gl_texture_runtime.cpp b/src/video_core/renderer_opengl/gl_texture_runtime.cpp
-index 5ccfe015a..6519e2e83 100644
+index 5ccfe015a..dd94ace4b 100644
 --- a/src/video_core/renderer_opengl/gl_texture_runtime.cpp
 +++ b/src/video_core/renderer_opengl/gl_texture_runtime.cpp
-@@ -97,12 +97,15 @@ static constexpr std::array<FormatTuple, 8> CUSTOM_TUPLES = {{
+@@ -12,6 +12,16 @@
+ #include "video_core/renderer_opengl/gl_texture_runtime.h"
+ #include "video_core/renderer_opengl/pica_to_gl.h"
+ 
++#ifdef __EMSCRIPTEN__
++#include <emscripten/html5_webgl.h>
++
++namespace VideoCore {
++bool WebContextLost() {
++    return emscripten_is_webgl_context_lost(emscripten_webgl_get_current_context());
++}
++} // namespace VideoCore
++#endif
++
+ namespace OpenGL {
+ 
+ namespace {
+@@ -97,12 +107,15 @@ static constexpr std::array<FormatTuple, 8> CUSTOM_TUPLES = {{
      OGLTexture texture{};
      texture.Create();
  
@@ -3521,7 +3611,7 @@ index 5ccfe015a..6519e2e83 100644
          glBindTexture(target, texture.handle);
          glTexStorage2D(target, levels, tuple.internal_format, width, height);
      }
-@@ -111,9 +114,13 @@ static constexpr std::array<FormatTuple, 8> CUSTOM_TUPLES = {{
+@@ -111,9 +124,13 @@ static constexpr std::array<FormatTuple, 8> CUSTOM_TUPLES = {{
      glTexParameteri(target, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
      glTexParameteri(target, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
  
@@ -3535,7 +3625,7 @@ index 5ccfe015a..6519e2e83 100644
  
      return texture;
  }
-@@ -314,12 +321,39 @@ bool TextureRuntime::CopyTextures(Surface& source, Surface& dest,
+@@ -314,12 +331,39 @@ bool TextureRuntime::CopyTextures(Surface& source, Surface& dest,
      const GLenum dest_textarget =
          dest.texture_type == VideoCore::TextureType::CubeMap ? GL_TEXTURE_CUBE_MAP : GL_TEXTURE_2D;
  
@@ -3575,7 +3665,7 @@ index 5ccfe015a..6519e2e83 100644
      return true;
  }
  
-@@ -447,12 +481,26 @@ GLuint Surface::CopyHandle() noexcept {
+@@ -447,12 +491,26 @@ GLuint Surface::CopyHandle() noexcept {
                                    tuple, DebugName(true));
      }
  
@@ -3602,7 +3692,7 @@ index 5ccfe015a..6519e2e83 100644
  
      return copy_texture.handle;
  }
-@@ -796,7 +844,11 @@ Sampler::Sampler(TextureRuntime&, VideoCore::SamplerParams params) {
+@@ -796,7 +854,11 @@ Sampler::Sampler(TextureRuntime&, VideoCore::SamplerParams params) {
      glSamplerParameteri(handle, GL_TEXTURE_WRAP_S, wrap_s);
      glSamplerParameteri(handle, GL_TEXTURE_WRAP_T, wrap_t);
  
@@ -3614,7 +3704,7 @@ index 5ccfe015a..6519e2e83 100644
  
      glSamplerParameterf(handle, GL_TEXTURE_MIN_LOD, lod_min);
      glSamplerParameterf(handle, GL_TEXTURE_MAX_LOD, lod_max);
-@@ -817,7 +869,9 @@ DebugScope::~DebugScope() {
+@@ -817,7 +879,9 @@ DebugScope::~DebugScope() {
      if (!Settings::values.renderer_debug) {
          return;
      }
