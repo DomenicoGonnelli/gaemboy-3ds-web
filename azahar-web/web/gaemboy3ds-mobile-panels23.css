@@ -75,3 +75,11 @@ body.gb19-phone-landscape #game-menu.gb13-pause #gb15-speed-default {min-height:
   body.gb19-phone-landscape #game-menu.gb13-pause .gb13-tray-top {min-height:22px;padding-bottom:4px;}
   body.gb19-phone-landscape #game-menu.gb13-pause .gb15-speed-heading {margin-bottom:4px;}
 }
+
+/* Phone portrait: slimmer shoulder row, bigger D-pad and A/B/X/Y for thumbs. */
+body.gb19-phone-portrait #touch-controls:not([hidden]) {height:clamp(226px,40dvh,300px);}
+body.gb19-phone-portrait #touch-controls .shoulders {height:28px;gap:12px;padding:0 10px;}
+body.gb19-phone-portrait #touch-controls .shoulders button {font-size:.7rem;border-radius:9px;}
+body.gb19-phone-portrait #touch-controls .control-deck {--k:clamp(34px,10.5vw,44px);grid-template-rows:minmax(51px,1fr) minmax(calc(var(--k) * 3),1.6fr);}
+body.gb19-phone-portrait #touch-controls .control-deck .button-cross button {font-size:1.05rem;}
+body.gb19-phone-portrait #touch-controls .control-deck .stick {width:52px!important;height:52px!important;}
