@@ -65,10 +65,13 @@ body.playing {
 body.playing main { touch-action: none; }
 body.playing main { max-width: 640px; height: 100%; }
 body.playing #notice {
-  position: fixed; z-index: 5; left: max(12px, env(safe-area-inset-left));
-  right: max(12px, env(safe-area-inset-right)); top: max(48px, calc(env(safe-area-inset-top) + 40px));
-  margin: 0; max-width: 640px; margin-inline: auto; font-size: .85rem;
+  position: fixed; z-index: 5; left: 50%; transform: translateX(-50%);
+  top: max(8px, env(safe-area-inset-top)); width: max-content; max-width: min(380px, 70vw);
+  margin: 0; padding: 6px 12px; border-radius: 14px; font-size: .74rem; line-height: 1.35;
+  background: rgb(28 33 40 / 92%); cursor: pointer;
 }
+body.playing #notice.bad { background: rgb(59 29 29 / 92%); }
+body.playing #notice::after { content: '✕'; margin-left: 8px; opacity: .6; }
 #game-view { height: 100%; display: flex; flex-direction: column; gap: 6px; text-align: center; }
 .game-header { display: flex; align-items: center; gap: 12px; flex: none; }
 .game-header h1 {

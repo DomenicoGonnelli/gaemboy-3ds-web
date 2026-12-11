@@ -94,12 +94,20 @@ const HINTS = [
   [/system archive/i, 'Il gioco richiede file di sistema del 3DS che non sono inclusi.'],
   [/ROM metadata/i, 'Il file non sembra un gioco 3DS valido (danneggiato, troncato o di un altro sistema).'],
 ];
-function notice(text, kind = 'info') {
+// While a game runs, alerts are small, close when tapped and go away by themselves; those that end
+// the game (sticky) stay until closed.
+let worker = null;
+let noticeTimer = 0;
+const hideNotice = () => { clearTimeout(noticeTimer); $('notice').hidden = true; };
+$('notice').addEventListener('click', hideNotice);
+function notice(text, kind = 'info', sticky = false) {
   const hint = HINTS.find(([re]) => re.test(text));
   if (hint) text = `${text} — ${hint[1]}`;
   $('notice').hidden = false;
   $('notice').className = kind;
   $('notice').textContent = text;
+  clearTimeout(noticeTimer);
+  if (worker && !sticky) noticeTimer = setTimeout(hideNotice, kind === 'bad' ? 8000 : 4000);
   if (gameMenu.open && kind === 'bad') $('menu-status').textContent = text;
 }
 
@@ -110,7 +118,6 @@ if (!crossOriginIsolated) {
   notice('La pagina non è cross-origin isolated (servono header COOP/COEP): i thread WASM non possono partire.', 'bad');
 }
 
-let worker = null;
 let memory = null;
 let base = 0;
 let cameraBuffer = 0;
@@ -293,7 +300,7 @@ function boot(file) {
     $('game-status').textContent = 'Errore: apri il Menu per cambiare gioco.';
     resetInput();
     $('touch-controls').disabled = true;
-    notice(`Il worker dell'emulatore si è interrotto: ${msg}`, 'bad');
+    notice(`Il worker dell'emulatore si è interrotto: ${msg}`, 'bad', true);
     failRequests(`Worker interrotto: ${msg}`);
   };
   worker.onmessageerror = () => {
@@ -309,7 +316,7 @@ function boot(file) {
         break;
       case 'error':
         $('game-status').textContent = 'Caricamento non riuscito: apri il Menu per cambiare gioco.';
-        notice(`Errore nel caricamento del modulo: ${data.message}`, 'bad');
+        notice(`Errore nel caricamento del modulo: ${data.message}`, 'bad', true);
         log(`[errore] ${data.message}`);
         failRequests(data.message);
         break;
@@ -319,7 +326,7 @@ function boot(file) {
       case 'context-lost':
         bench.contextLost = (bench.contextLost || 0) + 1;
         notice('La grafica si è interrotta (contesto WebGL perso). Ricarica la pagina per continuare: ' +
-          'i salvataggi del gioco sono al sicuro.', 'bad');
+          'i salvataggi del gioco sono al sicuro.', 'bad', true);
         break;
       case 'response': {
         const request = pendingRequests.get(data.id);
@@ -342,7 +349,7 @@ function boot(file) {
         loopStats = data.loopStats || null;
         cameraBuffer = data.cameraBuffer;
         if (data.stateSize !== STATE_SIZE) {
-          notice(`Struct condivisa incoerente (${data.stateSize} B, attesi ${STATE_SIZE}): ricompila.`, 'bad');
+          notice(`Struct condivisa incoerente (${data.stateSize} B, attesi ${STATE_SIZE}): ricompila.`, 'bad', true);
           return;
         }
         log(`Modulo WASM pronto in ${(performance.now() - t0).toFixed(0)} ms`);
@@ -550,7 +557,12 @@ function updateStatusPill(status, speed) {
     const compiling = readI('shaderCompiling');
     if (speed >= 90) pill.slowSince = 0;
     else if (!pill.slowSince) pill.slowSince = now;
-    if (total > 0 && done < total) {
+    const stuck = watchdog.reported && !bench.contextLost ? Math.round((now - watchdog.since) / 1000) : 0;
+    if (stuck) {
+      // No banner over the game: this usually ends by itself when a big shader is ready.
+      text = `${compiling > 0 ? 'In attesa degli shader' : 'Nessuna risposta'} · ${stuck} s`;
+      tone = 'slow';
+    } else if (total > 0 && done < total) {
       text = 'Shader'; // warm-up of this game's known shaders
       progress = done / total;
       count = `${done}/${total}`;
@@ -579,6 +591,7 @@ function updateStatusPill(status, speed) {
   }
 }
 
+let loadFailed = false;
 function updateStats() {
   const status = readI('status');
   refreshFeatureControls();
@@ -632,11 +645,14 @@ function updateStats() {
       lastCoreMsg = { text: msg, repeats: 0 };
       log(`[core] ${msg}`);
       if (!bench.contextLost) {
-        notice(msg, status === 3 || /encrypt|fail|error|unable|not supported/i.test(msg) ? 'bad' : 'info');
+        notice(msg, status === 3 || /encrypt|fail|error|unable|not supported/i.test(msg) ? 'bad' : 'info', status === 3);
       }
     }
   }
-  if (status === 3 && $('notice').hidden) notice('Il core non è riuscito a caricare il file (Menu → Avanzate).', 'bad');
+  if (status === 3 && !loadFailed) {
+    loadFailed = true;
+    if ($('notice').hidden) notice('Il core non è riuscito a caricare il file (Menu → Avanzate).', 'bad', true);
+  }
   bench.frames.push({ t: elapsed, frames, fps, avgMs, audioSeconds: audio / AUDIO_HZ, status });
   if (bench.frames.length > 4000) bench.frames.splice(0, bench.frames.length - 4000);
   checkFreeze(status, frames, now);
@@ -649,7 +665,6 @@ function checkFreeze(status, frames, now) {
   if (status !== 2 || frames !== watchdog.frames) {
     if (watchdog.reported && status === 2) {
       log(`[watchdog] l'emulazione è ripartita (frame ${frames})`);
-      notice('L\'emulazione è ripartita.', 'info');
     }
     watchdog.frames = frames;
     watchdog.since = now;
@@ -659,7 +674,6 @@ function checkFreeze(status, frames, now) {
   if (!watchdog.reported && now - watchdog.since > 5000 && !document.hidden) {
     watchdog.reported = true;
     log(`[watchdog] nessun frame da ${((now - watchdog.since) / 1000).toFixed(1)} s (fermo a ${frames})`);
-    notice(`L'emulazione sembra bloccata (frame fermi a ${frames}). Apri Menu → Avanzate per scaricare il log.`, 'bad');
   }
 }
 
