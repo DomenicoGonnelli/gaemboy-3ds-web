@@ -127,6 +127,11 @@ Only redistributable demo homebrew (Craftus Reloaded, MIT) is published next to 
 URL options: `?sw` forces the software renderer, `?cpu=N` underclocks the emulated CPU (percent),
 and `?shaders=sync` disables the asynchronous shader path for troubleshooting.
 
+For comparing and troubleshooting: `?stream=batch|ring|orphan` (how vertex data is uploaded),
+`?lut=0|2` (lighting tables: one texture, or a texture per change), `?hold=0` (show half-drawn
+pictures while shaders link), `?links=N` (most shaders linked at once, 0 = no limit), `?vsync=1`
+(lock the frame loop to the display), `?timing=2` and `?glperf=0|2` (frame and WebGL timing).
+
 Successfully linked shader source pairs are kept locally in IndexedDB (up to 256 entries / 4 MB).
 On later launches, up to 24 previously seen programs are linked during startup, reducing the pauses
 when revisiting animated scenes. The first run can still stutter while it discovers shaders. This
