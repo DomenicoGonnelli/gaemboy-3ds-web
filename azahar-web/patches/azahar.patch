@@ -1487,6 +1487,22 @@ index fef649e62..c945f95f4 100644
  
      OGLStreamBuffer vertex_buffer;
      OGLStreamBuffer uniform_buffer;
+diff --git a/src/video_core/renderer_opengl/gl_resource_manager.cpp b/src/video_core/renderer_opengl/gl_resource_manager.cpp
+index d9b10c112..1cfcc20c7 100644
+--- a/src/video_core/renderer_opengl/gl_resource_manager.cpp
++++ b/src/video_core/renderer_opengl/gl_resource_manager.cpp
+@@ -147,7 +147,10 @@ void OGLProgram::Release() {
+         return;
+ 
+     MICROPROFILE_SCOPE(OpenGL_ResourceDeletion);
+-    glDeleteProgram(handle);
++#ifdef __EMSCRIPTEN__
++    if (!IsWebSharedProgram(handle))
++#endif
++        glDeleteProgram(handle);
+     OpenGLState::GetCurState().ResetProgram(handle).Apply();
+     handle = 0;
+ }
 diff --git a/src/video_core/renderer_opengl/gl_shader_disk_cache.cpp b/src/video_core/renderer_opengl/gl_shader_disk_cache.cpp
 index 3dae1fd1f..c2ac2af47 100644
 --- a/src/video_core/renderer_opengl/gl_shader_disk_cache.cpp
@@ -1849,10 +1865,10 @@ index 024e6c8ee..df2f6275e 100644
      u64 GetProgramID() const;
  
 diff --git a/src/video_core/renderer_opengl/gl_shader_util.cpp b/src/video_core/renderer_opengl/gl_shader_util.cpp
-index 8f022132d..98c7099cc 100644
+index 8f022132d..c59fc8ee9 100644
 --- a/src/video_core/renderer_opengl/gl_shader_util.cpp
 +++ b/src/video_core/renderer_opengl/gl_shader_util.cpp
-@@ -2,18 +2,823 @@
+@@ -2,18 +2,831 @@
  // Licensed under GPLv2 or any later version
  // Refer to the misc/licenses/gplv2.txt file included.
  
@@ -2168,8 +2184,10 @@ index 8f022132d..98c7099cc 100644
 +// (status and uniform queries that wait on the browser's GPU process, 5-15 ms per program).
 +std::unordered_set<GLuint> web_ready_programs;
 +// Every program linked or warmed this session by its sources: different emulator configurations
-+// often generate the same GLSL, and linking it again costs as much as a brand-new program.
++// often generate the same GLSL, and linking it again costs as much as a brand-new program. These
++// outlive the renderer: loading a save state recreates it, and the new one finds them here.
 +std::unordered_map<std::string, GLuint> web_linked_programs;
++std::unordered_set<GLuint> web_shared_programs; // the values of web_linked_programs
 +std::unordered_set<GLuint> web_finalized_programs;
 +std::size_t web_reused_programs = 0;
 +
@@ -2182,13 +2200,17 @@ index 8f022132d..98c7099cc 100644
 +    return web_ready_programs.erase(program_id) != 0;
 +}
 +
++bool IsWebSharedProgram(GLuint program_id) {
++    return web_shared_programs.contains(program_id);
++}
++
 +GLuint LoadProgramDeferred(std::span<const GLuint> shaders) {
 +    WebShaderProgramSource source;
 +    if (GetWebShaderProgramSource(shaders, source)) {
 +        if (const auto linked = web_linked_programs.find(source.key);
 +            linked != web_linked_programs.end()) {
-+            // Same sources as a program another configuration already uses: share it (program
-+            // handles are never reused by Emscripten, so the extra delete at shutdown is a no-op).
++            // Same sources as a program another configuration already uses: share it
++            // (OGLProgram::Release leaves shared programs alone).
 +            web_reused_programs++;
 +            if (web_finalized_programs.contains(linked->second)) {
 +                web_ready_programs.insert(linked->second);
@@ -2200,6 +2222,7 @@ index 8f022132d..98c7099cc 100644
 +            const GLuint program_id = preloaded->second;
 +            web_preloaded_programs.erase(preloaded);
 +            web_linked_programs.emplace(source.key, program_id);
++            web_shared_programs.insert(program_id);
 +            return program_id;
 +        }
 +        // Requested before the warm-up reached it: this link replaces the queued one.
@@ -2215,6 +2238,7 @@ index 8f022132d..98c7099cc 100644
 +    glLinkProgram(program_id);
 +    if (!source.key.empty()) {
 +        web_linked_programs.emplace(source.key, program_id);
++        web_shared_programs.insert(program_id);
 +        web_pending_program_sources.insert_or_assign(program_id, std::move(source));
 +    }
 +    return program_id;
@@ -2676,7 +2700,7 @@ index 8f022132d..98c7099cc 100644
      std::string preamble;
      if (GLES) {
          preamble = R"(#version 320 es
-@@ -29,6 +834,7 @@ GLuint LoadShader(std::string_view source, GLenum type, const std::string& debug
+@@ -29,6 +842,7 @@ GLuint LoadShader(std::string_view source, GLenum type, const std::string& debug
      } else {
          preamble = "#version 430 core\n";
      }
@@ -2684,7 +2708,7 @@ index 8f022132d..98c7099cc 100644
  
      std::string_view debug_type;
      switch (type) {
-@@ -57,8 +863,16 @@ GLuint LoadShader(std::string_view source, GLenum type, const std::string& debug
+@@ -57,8 +871,16 @@ GLuint LoadShader(std::string_view source, GLenum type, const std::string& debug
      }
  
      glShaderSource(shader_id, static_cast<GLsizei>(src_arr.size()), src_arr.data(), lengths.data());
@@ -2701,7 +2725,7 @@ index 8f022132d..98c7099cc 100644
  
      GLint result = GL_FALSE;
      GLint info_log_length;
-@@ -96,11 +910,15 @@ GLuint LoadProgram(bool separable_program, std::span<const GLuint> shaders,
+@@ -96,11 +918,15 @@ GLuint LoadProgram(bool separable_program, std::span<const GLuint> shaders,
          }
      }
  
@@ -2717,7 +2741,7 @@ index 8f022132d..98c7099cc 100644
      glLinkProgram(program_id);
  
      // Check the program
-@@ -122,6 +940,18 @@ GLuint LoadProgram(bool separable_program, std::span<const GLuint> shaders,
+@@ -122,6 +948,18 @@ GLuint LoadProgram(bool separable_program, std::span<const GLuint> shaders,
          LOG_ERROR(Render_OpenGL, "Error linking shader {}: No log produced.", debug_name);
      }
  
@@ -2737,7 +2761,7 @@ index 8f022132d..98c7099cc 100644
          if (shader != 0) {
              glDetachShader(program_id, shader);
 diff --git a/src/video_core/renderer_opengl/gl_shader_util.h b/src/video_core/renderer_opengl/gl_shader_util.h
-index ee67b934b..544e3aafe 100644
+index ee67b934b..2d7845df7 100644
 --- a/src/video_core/renderer_opengl/gl_shader_util.h
 +++ b/src/video_core/renderer_opengl/gl_shader_util.h
 @@ -5,6 +5,8 @@
@@ -2749,7 +2773,7 @@ index ee67b934b..544e3aafe 100644
  #include <glad/glad.h>
  
  namespace OpenGL {
-@@ -27,4 +29,56 @@ GLuint LoadShader(std::string_view source, GLenum type, const std::string& debug
+@@ -27,4 +29,59 @@ GLuint LoadShader(std::string_view source, GLenum type, const std::string& debug
  GLuint LoadProgram(bool separable_program, std::span<const GLuint> shaders,
                     const std::string& debug_name);
  
@@ -2780,6 +2804,9 @@ index ee67b934b..544e3aafe 100644
 +/// True (once) if a program handed out by LoadProgramDeferred was already validated and bound by
 +/// the warm-up, so the caller can use it without FinalizeProgram.
 +bool TakeWebProgramReady(GLuint program_id);
++
++/// True for programs shared by their sources; they must not be deleted with one of their users.
++bool IsWebSharedProgram(GLuint program_id);
 +
 +/// 1 (default): warmed-up programs are validated and bound during the warm-up (--prime=0: at first use).
 +extern int g_web_prime;
