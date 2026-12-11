@@ -41,9 +41,29 @@ struct retro_microphone {
     unsigned rate = 48000;
 };
 
+namespace VideoCore::WebTiming {
+extern double ms[7]; // video_core/web_timing.h: GPU commands, transfers, present, draw parts
+extern bool per_draw;
+}
 namespace OpenGL {
 extern int g_web_stream_mode; // gl_stream_buffer.cpp
+namespace WebQueue {
+void Flush(); // gl_web_queue.cpp
+}
 extern int g_web_shader_mode; // gl_shader_util.cpp
+extern int g_web_int_attribs; // gl_shader_util.cpp
+extern int g_web_prime;       // gl_shader_util.cpp
+extern int g_web_index16;     // gl_rasterizer.cpp
+extern int g_web_lut_mode;    // gl_rasterizer.cpp
+extern bool g_web_hold;       // gl_rasterizer.cpp
+extern int g_web_max_links;   // gl_shader_manager.cpp
+extern std::string g_web_shader_cache_id; // gl_shader_util.cpp
+struct WebShaderStats {
+    int warmup_total;
+    int warmup_done;
+    int compiling;
+};
+WebShaderStats GetWebShaderStats(); // gl_shader_util.cpp
 }
 
 namespace {
@@ -80,6 +100,9 @@ struct SharedState {
     std::atomic<uint32_t> audio_write; // frames written (wraps), producer = emulation thread
     std::atomic<uint32_t> audio_read;  // frames consumed (wraps), consumer = AudioWorklet
     int32_t audio_dropped;            // frames dropped because the ring was full
+    int32_t shader_warm_total;        // shader programs to warm up from this game's list
+    int32_t shader_warm_done;         // ...of which done
+    int32_t shader_compiling;         // new game programs linking right now
 };
 
 SharedState g_state{};
@@ -440,6 +463,10 @@ void DefaultOptions(bool use_sw) {
     g_vars["citra_use_shader_jit"] = "disabled";
     g_vars["citra_use_cpu_jit"] = "disabled";  // no Dynarmic on wasm32
     g_vars["citra_use_fastinterp"] = "enabled";
+    // WebGL has no program binaries and the shaders are not separable, so Azahar's disk shader
+    // cache only writes files that the save sync then copies to IndexedDB. The browser keeps its
+    // own compiled-shader cache across visits.
+    g_vars["citra_use_disk_shader_cache"] = "disabled";
     g_vars["citra_layout_option"] = "default"; // top screen above bottom screen
     g_vars["citra_analog_function"] = "c_stick"; // right stick = C-stick only (touch = pointer)
 }
@@ -461,14 +488,34 @@ EM_JS(void, gb3ds_schedule_next, (), {
     self.__gb3ds_mc.port2.postMessage(0);
 });
 
+// The worker script (web/gaemboy3ds-worker.js) normally drives the frames itself through
+// gb3ds_run_frame(), so it can follow the display's refresh (requestAnimationFrame in the worker);
+// without it, main() falls back to the self-paced gb3ds_tick() loop below.
+EM_JS(int, gb3ds_start_js_loop, (), {
+    if (typeof self.__gb3ds_startLoop !== 'function') return 0;
+    return self.__gb3ds_startLoop({
+        _gb3ds_run_frame: _gb3ds_run_frame,
+        _gb3ds_state: _gb3ds_state,
+        wasmMemory: wasmMemory,
+    }) ? 1 : 0;
+});
+
+clock_t_gb::time_point RunFrame();
+
 extern "C" EMSCRIPTEN_KEEPALIVE void gb3ds_tick() {
     StepFrame(nullptr);
 }
 
-void StepFrame(void*) {
+// One emulated frame plus the shared stats, without pacing or scheduling.
+extern "C" EMSCRIPTEN_KEEPALIVE void gb3ds_run_frame() {
+    RunFrame();
+}
+
+clock_t_gb::time_point RunFrame() {
     gb3ds_set_microphone_active(g_microphone.active.load() ? 1 : 0);
     const auto t0 = clock_t_gb::now();
     retro_run();
+    OpenGL::WebQueue::Flush();
     const auto t1 = clock_t_gb::now();
     const float ms = std::chrono::duration<float, std::milli>(t1 - t0).count();
     g_state.last_frame_ms = ms;
@@ -476,17 +523,54 @@ void StepFrame(void*) {
         g_state.frames_total == 0 ? ms : g_state.avg_frame_ms * 0.95f + ms * 0.05f;
     g_state.frames_total++;
     g_fps_window_frames++;
+    {
+        // Every 5 s: where the frame time went. The rest is the ARM CPU interpreter plus the OS
+        // services (HLE), audio and timing.
+        static double split_total = 0;
+        static int split_frames = 0;
+        static auto split_start = t1;
+        split_total += ms;
+        split_frames++;
+        if (std::chrono::duration<float>(t1 - split_start).count() >= 5.0f) {
+            auto& part = VideoCore::WebTiming::ms;
+            const double f = split_frames;
+            std::printf("[frame-split] %d frames: %.2f ms/frame = gpu commands %.2f + transfers %.2f "
+                        "+ present %.2f + cpu/os %.2f | draws %.2f: setup %.2f, batch %.2f, "
+                        "software %.2f\n",
+                        split_frames, split_total / f, part[0] / f, part[1] / f, part[2] / f,
+                        (split_total - part[0] - part[1] - part[2]) / f, part[3] / f, part[4] / f,
+                        part[5] / f, part[6] / f);
+            for (double& v : part) v = 0;
+            split_total = 0;
+            split_frames = 0;
+            split_start = t1;
+        }
+    }
+    if (g_state.status == 2) {
+        const auto shaders = OpenGL::GetWebShaderStats();
+        g_state.shader_warm_total = shaders.warmup_total;
+        g_state.shader_warm_done = shaders.warmup_done;
+        g_state.shader_compiling = shaders.compiling;
+    }
     const float window_s = std::chrono::duration<float>(t1 - g_fps_window_start).count();
     if (window_s >= 1.0f) {
         g_state.emu_fps = g_fps_window_frames / window_s;
         g_fps_window_frames = 0;
         g_fps_window_start = t1;
     }
+    return t1;
+}
+
+void StepFrame(void*) {
+    const auto t1 = RunFrame();
     if (g_state.throttle) {
+        // Keep the deadline when a frame runs a little late so the following frames catch up
+        // (the yield + canvas commit adds jitter close to the frame budget); only resync after
+        // falling far behind (load spikes, tab in background) to avoid a fast-forward burst.
         g_next_deadline += kFrameDur;
-        if (g_next_deadline <= t1) {
+        if (t1 - g_next_deadline > kFrameDur * 6) {
             g_next_deadline = t1;
-        } else {
+        } else if (g_next_deadline > t1) {
             std::this_thread::sleep_until(g_next_deadline);
         }
     } else {
@@ -723,6 +807,23 @@ int main(int argc, char** argv) {
             OpenGL::g_web_stream_mode = 0;
             std::printf("[gaemboy] stream buffer GL: ring + bufferSubData\n");
         }
+        if (std::strcmp(argv[i], "--stream=batch") == 0) OpenGL::g_web_stream_mode = 2;
+        if (std::strcmp(argv[i], "--prime=0") == 0) OpenGL::g_web_prime = 0;
+        if (std::strncmp(argv[i], "--idx16=", 8) == 0) OpenGL::g_web_index16 = std::atoi(argv[i] + 8);
+        if (std::strcmp(argv[i], "--timing=2") == 0) VideoCore::WebTiming::per_draw = true;
+        if (std::strcmp(argv[i], "--hold=0") == 0) OpenGL::g_web_hold = false;
+        if (std::strncmp(argv[i], "--max-links=", 12) == 0) OpenGL::g_web_max_links = std::atoi(argv[i] + 12);
+        if (std::strncmp(argv[i], "--lut=", 6) == 0) OpenGL::g_web_lut_mode = std::atoi(argv[i] + 6);
+        if (std::strncmp(argv[i], "--shader-cache-id=", 18) == 0) {
+            // Hex only: it becomes part of a file name.
+            std::string id = argv[i] + 18;
+            if (!id.empty() && id.size() <= 32 &&
+                id.find_first_not_of("0123456789abcdef") == std::string::npos) {
+                OpenGL::g_web_shader_cache_id = id;
+            }
+        }
+        if (std::strcmp(argv[i], "--int-attribs=0") == 0) OpenGL::g_web_int_attribs = 0;
+        if (std::strcmp(argv[i], "--int-attribs=1") == 0) OpenGL::g_web_int_attribs = 1;
         if (std::strcmp(argv[i], "--shaders=sync") == 0) {
             OpenGL::g_web_shader_mode = 0;
             std::printf("[gaemboy] shader GL: compilazione sincrona\n");
@@ -798,6 +899,8 @@ int main(int argc, char** argv) {
 
     g_next_deadline = clock_t_gb::now();
     g_fps_window_start = g_next_deadline;
-    gb3ds_schedule_next();
+    if (!gb3ds_start_js_loop()) {
+        gb3ds_schedule_next();
+    }
     return 0;
 }

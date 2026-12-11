@@ -8,11 +8,12 @@ function harness() {
     disabled: false,
     addEventListener(type, handler) { handlers.set(type, handler); },
     contains: () => true,
+    querySelectorAll: () => [],
   };
   const controls = bindTouchControls(root);
   const element = (dataset) => ({
-    dataset,
-    classList: { add() {}, remove() {} },
+    dataset, offsetWidth: 100,
+    classList: { add() {}, remove() {}, toggle() {}, contains: () => false },
     style: { setProperty() {}, removeProperty() {} },
     setPointerCapture() {},
     getBoundingClientRect: () => ({ left: 0, top: 0, width: 100, height: 100 }),
@@ -42,8 +43,10 @@ test('touch buttons stay independent when multiple fingers hold and release them
 test('both analog sticks drag independently and clamp outside their circular bounds', () => {
   const { controls, element, fire } = harness();
   const left = element({ stick: 'left' }), right = element({ stick: 'right' });
-  fire('pointerdown', left, 1, 100, 50);
-  fire('pointerdown', right, 2, 50, 0);
+  fire('pointerdown', left, 1);
+  fire('pointerdown', right, 2);
+  fire('pointermove', left, 1, 100, 50);
+  fire('pointermove', right, 2, 50, 0);
   assert.deepEqual(controls.read().axes, [1, 0, 0, -1]);
   fire('pointermove', left, 1, 150, 150);
   const [x, y, rx, ry] = controls.read().axes;

@@ -9,7 +9,7 @@
 <meta name="theme-color" content="#111418">
 <meta name="format-detection" content="telephone=no">
 <title>GAEMBOY 3DS</title>
-<link rel="stylesheet" href="./gaemboy3ds-ui.css?v=26">
+<link rel="stylesheet" href="./gaemboy3ds-ui.css?v=27">
 </head>
 <body>
 <main>
@@ -39,6 +39,10 @@
 <section id="game-view" aria-label="Gioco" hidden>
   <header class="game-header">
     <h1 id="game-title">Gioco</h1>
+    <div id="status-pill" class="status-pill" role="status" aria-live="polite">
+      <span class="pill-text"></span><span class="pill-bar"><span></span></span><span class="pill-count"></span>
+    </div>
+    <button id="pad-indicator" type="button" class="alt pad-indicator" hidden aria-label="Controller collegato: mostra o nascondi i comandi touch">🎮 Controller</button>
     <button id="open-menu" type="button" class="alt" aria-haspopup="dialog" aria-controls="game-menu">Menu</button>
   </header>
   <div class="stage">
@@ -47,31 +51,33 @@
   </div>
   <fieldset id="touch-controls" disabled aria-label="Comandi touch">
     <legend class="sr-only">Comandi touch</legend>
-    <div class="shoulders">
-      <button type="button" data-button="10">L</button>
-      <button type="button" data-button="12">ZL</button>
-      <button type="button" data-button="13">ZR</button>
-      <button type="button" data-button="11">R</button>
-    </div>
-    <div class="control-deck">
+    <div class="pad-side pad-left">
+      <div class="shoulders">
+        <button type="button" data-button="10">L</button>
+        <button type="button" data-button="12">ZL</button>
+      </div>
       <div class="stick" data-stick="left" role="group" aria-label="Circle Pad: trascina per muoverti"><span class="stick-knob"></span></div>
-      <div class="system-buttons">
-        <button type="button" data-button="2">Select</button>
-        <button type="button" data-button="3">Start</button>
+      <div class="button-cross dpad" role="group" aria-label="Croce direzionale">
+        <button type="button" class="north" data-button="4" aria-label="Su">▲</button>
+        <button type="button" class="west" data-button="6" aria-label="Sinistra">◀</button>
+        <button type="button" class="east" data-button="7" aria-label="Destra">▶</button>
+        <button type="button" class="south" data-button="5" aria-label="Giù">▼</button>
+      </div>
+      <button type="button" class="system" data-button="2">Select</button>
+    </div>
+    <div class="pad-side pad-right">
+      <div class="shoulders">
+        <button type="button" data-button="13">ZR</button>
+        <button type="button" data-button="11">R</button>
       </div>
       <div class="stick cstick" data-stick="right" role="group" aria-label="C-Stick: trascina per muovere la visuale"><span class="stick-knob"></span></div>
-      <div class="button-cross dpad" role="group" aria-label="Croce direzionale">
-        <button type="button" class="north" data-button="4" aria-label="Su">↑</button>
-        <button type="button" class="west" data-button="6" aria-label="Sinistra">←</button>
-        <button type="button" class="east" data-button="7" aria-label="Destra">→</button>
-        <button type="button" class="south" data-button="5" aria-label="Giù">↓</button>
-      </div>
       <div class="button-cross face-buttons" role="group" aria-label="Pulsanti azione">
         <button type="button" class="north" data-button="9">X</button>
         <button type="button" class="west" data-button="1">Y</button>
         <button type="button" class="east" data-button="8">A</button>
         <button type="button" class="south" data-button="0">B</button>
       </div>
+      <button type="button" class="system" data-button="3">Start</button>
     </div>
   </fieldset>
 </section>
@@ -181,6 +187,6 @@
     sessionStorage.removeItem('coi-reload');
   }
 </script>
-<script type="module" src="./gaemboy3ds-page.js?v=26"></script>
+<script type="module" src="./gaemboy3ds-page.js?v=27"></script>
 </body>
 </html>
