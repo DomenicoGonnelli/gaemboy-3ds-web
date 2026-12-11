@@ -47,6 +47,9 @@ extern bool per_draw;
 }
 namespace OpenGL {
 extern int g_web_stream_mode; // gl_stream_buffer.cpp
+namespace WebQueue {
+void Flush(); // gl_web_queue.cpp
+}
 extern int g_web_shader_mode; // gl_shader_util.cpp
 extern int g_web_int_attribs; // gl_shader_util.cpp
 extern int g_web_prime;       // gl_shader_util.cpp
@@ -510,6 +513,7 @@ clock_t_gb::time_point RunFrame() {
     gb3ds_set_microphone_active(g_microphone.active.load() ? 1 : 0);
     const auto t0 = clock_t_gb::now();
     retro_run();
+    OpenGL::WebQueue::Flush();
     const auto t1 = clock_t_gb::now();
     const float ms = std::chrono::duration<float, std::milli>(t1 - t0).count();
     g_state.last_frame_ms = ms;
@@ -801,6 +805,7 @@ int main(int argc, char** argv) {
             OpenGL::g_web_stream_mode = 0;
             std::printf("[gaemboy] stream buffer GL: ring + bufferSubData\n");
         }
+        if (std::strcmp(argv[i], "--stream=batch") == 0) OpenGL::g_web_stream_mode = 2;
         if (std::strcmp(argv[i], "--prime=0") == 0) OpenGL::g_web_prime = 0;
         if (std::strncmp(argv[i], "--idx16=", 8) == 0) OpenGL::g_web_index16 = std::atoi(argv[i] + 8);
         if (std::strcmp(argv[i], "--timing=2") == 0) VideoCore::WebTiming::per_draw = true;

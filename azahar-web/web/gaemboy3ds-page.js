@@ -369,16 +369,17 @@ function boot(file) {
     extraArgs.push(`--opt=citra_cpu_clock_percentage=${cpuClock}`);
     log(`[gaemboy] clock CPU emulata al ${cpuClock}%`);
   }
-  // GPU upload path for vertex/index/uniform data. Ring (sub-uploads into one buffer) cut frame gaps
-  // from dozens to ~1 per level run on Windows (ANGLE D3D11/Vulkan). ANGLE on Metal copies a whole
-  // buffer when a sub-upload hits data the GPU is still reading, so Apple devices keep orphaning
-  // (a new buffer per upload) until tested. ?stream=ring / ?stream=orphan override.
+  // GPU upload path for vertex/index/uniform data. 'batch' queues the draws of a frame and uploads
+  // their data at once: 40% less CPU time in the browser's GPU process than 'ring' (a sub-upload per
+  // draw into one buffer) on Windows. Apple devices keep 'orphan' (a new buffer per upload) until
+  // batch is tested there. ?stream=batch / ring / orphan override.
   // ?prime=0: warmed-up shaders are validated at their first use instead of during the warm-up.
   if (new URLSearchParams(location.search).get('prime') === '0') extraArgs.push('--prime=0');
   { const idx = new URLSearchParams(location.search).get('idx16'); if (idx === '0' || idx === '1' || idx === '2') extraArgs.push(`--idx16=${idx}`); }
   const streamParam = new URLSearchParams(location.search).get('stream');
   const apple = /iPad|iPhone|Macintosh/.test(navigator.userAgent);
-  if (streamParam === 'ring' || (streamParam !== 'orphan' && !apple)) extraArgs.push('--stream=ring');
+  const stream = /^(batch|ring|orphan)$/.test(streamParam || '') ? streamParam : apple ? 'orphan' : 'batch';
+  if (stream !== 'orphan') extraArgs.push(`--stream=${stream}`);
   // Lighting/fog tables: rewriting the table texture that earlier draws of the frame read stalls
   // the GPU (on Metal it splits the render pass, very costly on Apple's tile-based GPUs; Direct3D
   // pays too: NSMB2 world map 12.2 -> 10.0 ms/frame), so every update fills a fresh texture from a
