@@ -382,12 +382,13 @@ function boot(file) {
   if (stream !== 'orphan') extraArgs.push(`--stream=${stream}`);
   // Lighting/fog tables: rewriting the table texture that earlier draws of the frame read stalls
   // the GPU (on Metal it splits the render pass, very costly on Apple's tile-based GPUs; Direct3D
-  // pays too: NSMB2 world map 12.2 -> 10.0 ms/frame), so every update fills a fresh texture from a
-  // pool (--lut=2). ?lut=0 (one texture), 1 (diagnostic: first upload only, wrong lighting) override.
+  // pays too: NSMB2 world map 12.2 -> 10.0 ms/frame), so every distinct table keeps its own place in
+  // the texture and is sent once (--lut=3). ?lut=0 (one texture), 1 (diagnostic: first upload only,
+  // wrong lighting), 2 (a fresh texture from a pool for every change) override.
   // ?timing=2: the [frame-split] log line also splits the draw time (costs a few clock reads per draw).
   if (new URLSearchParams(location.search).get('timing') === '2') extraArgs.push('--timing=2');
   { const lut = new URLSearchParams(location.search).get('lut');
-    extraArgs.push(`--lut=${lut === '0' || lut === '1' ? lut : 2}`); }
+    extraArgs.push(`--lut=${/^[0-2]$/.test(lut || '') ? lut : 3}`); }
   // ?shaders=sync disables background shader linking (default: async, draws skipped until ready).
   if (new URLSearchParams(location.search).get('shaders') === 'sync') extraArgs.push('--shaders=sync');
   let offscreen = null;

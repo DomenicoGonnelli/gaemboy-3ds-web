@@ -660,19 +660,24 @@ index 0c02521d6..22d6cf423 100644
  
  void Driver::FindBugs() {
 diff --git a/src/video_core/renderer_opengl/gl_rasterizer.cpp b/src/video_core/renderer_opengl/gl_rasterizer.cpp
-index 4cc7777f3..3f125a10f 100644
+index 4cc7777f3..22201cdfe 100644
 --- a/src/video_core/renderer_opengl/gl_rasterizer.cpp
 +++ b/src/video_core/renderer_opengl/gl_rasterizer.cpp
-@@ -2,6 +2,8 @@
+@@ -2,8 +2,13 @@
  // Licensed under GPLv3 or any later version
  // Refer to the LICENSE.txt file included.
  
++#include <algorithm>
 +#include <chrono>
++#include <unordered_map>
 +#include <vector>
  #include "common/alignment.h"
  #include "common/assert.h"
++#include "common/hash.h"
  #include "common/literals.h"
-@@ -11,6 +13,98 @@
+ #include "common/logging/log.h"
+ #include "common/math_util.h"
+@@ -11,6 +16,150 @@
  #include "core/loader/loader.h"
  #include "video_core/pica/pica_core.h"
  #include "video_core/renderer_opengl/gl_rasterizer.h"
@@ -736,12 +741,64 @@ index 4cc7777f3..3f125a10f 100644
 +// Lighting/fog LUT uploads (--lut=N). 0: rows of one texture, as upstream's texel buffer; 1: only the
 +// first upload (diagnostic, wrong lighting); 2: every update fills a texture from a pool, so the
 +// GPU never has to update a texture that draws of the current frame still read (on Metal that
-+// splits the render pass, very costly on tile-based GPUs).
++// splits the render pass, very costly on tile-based GPUs); 3: every distinct table keeps its own
++// slot in one texture, so a table the game used before needs no upload, only its offset.
 +int g_web_lut_mode = 0;
 +static std::vector<GLuint> web_lf_pool;
 +static u32 web_lf_next = 0;
 +static bool web_lf_uploaded_once = false;
 +constexpr GLsizei web_lf_rows = 7; // 24 lighting LUTs x 256 + fog 128 = 6272 texels
++
++// Mode 3. Games switch between a few tables many times per frame, by writing the whole table to
++// the LUT registers again. Slots are found by the hash of the table's register values.
++struct WebLutCache {
++    static constexpr u32 Slots = 256; // of 256 texels: the whole 1024x64 texture
++    static constexpr u32 Fog = Pica::LightingRegs::NumLightingSampler;
++    static constexpr u32 None = ~0u;
++
++    std::unordered_map<u64, u32> slot_of;
++    std::array<u64, Slots> hash{};
++    std::array<u64, Slots> last_use{};
++    std::array<u32, Fog + 1> current; // slot each table is read from now
++    u64 clock = 0;
++
++    void Reset() {
++        slot_of.clear();
++        last_use.fill(0);
++        current.fill(None);
++        clock = 0;
++    }
++
++    // Points table `index` at the slot for `key`. Returns true when the slot has to be filled.
++    bool Select(u32 index, u64 key) {
++        clock++;
++        if (const u32 old = current[index]; old != None) {
++            last_use[old] = clock; // draws up to now read it
++        }
++        if (const auto it = slot_of.find(key); it != slot_of.end()) {
++            current[index] = it->second;
++            last_use[it->second] = clock;
++            return false;
++        }
++        // The slot unused for longest that no table is read from.
++        u32 slot = None;
++        for (u32 i = 0; i < Slots; i++) {
++            if ((slot == None || last_use[i] < last_use[slot]) &&
++                std::find(current.begin(), current.end(), i) == current.end()) {
++                slot = i;
++            }
++        }
++        if (last_use[slot] != 0) {
++            slot_of.erase(hash[slot]);
++        }
++        slot_of.emplace(key, slot);
++        hash[slot] = key;
++        last_use[slot] = clock;
++        current[index] = slot;
++        return true;
++    }
++};
++static WebLutCache web_lut_cache;
 +
 +// Creates the LUT texture pool at startup (a burst of texture creations mid-game froze the iPad for
 +// ~0.5 s: each texParameteri costs ~1 ms there). One sampler bound to the LUT unit gives every pool
@@ -771,7 +828,7 @@ index 4cc7777f3..3f125a10f 100644
  #include "video_core/renderer_opengl/pica_to_gl.h"
  #include "video_core/renderer_opengl/renderer_opengl.h"
  #include "video_core/shader/generator/shader_gen.h"
-@@ -30,9 +124,18 @@ using VideoCore::SurfaceType;
+@@ -30,9 +179,18 @@ using VideoCore::SurfaceType;
  using namespace Common::Literals;
  using namespace Pica::Shader::Generator;
  
@@ -790,7 +847,7 @@ index 4cc7777f3..3f125a10f 100644
  constexpr std::size_t TEXTURE_BUFFER_SIZE = 2_MiB;
  
  GLenum MakePrimitiveMode(Pica::PipelineRegs::TriangleTopology topology) {
-@@ -67,6 +170,11 @@ GLenum MakeAttributeType(Pica::PipelineRegs::VertexAttributeFormat format) {
+@@ -67,6 +225,11 @@ GLenum MakeAttributeType(Pica::PipelineRegs::VertexAttributeFormat format) {
  [[nodiscard]] GLsizeiptr TextureBufferSize(const Driver& driver, bool is_lf) {
      // Use the smallest texel size from the texel views
      // which corresponds to GL_RG32F
@@ -802,7 +859,7 @@ index 4cc7777f3..3f125a10f 100644
      GLint max_texel_buffer_size;
      glGetIntegerv(GL_MAX_TEXTURE_BUFFER_SIZE, &max_texel_buffer_size);
      GLsizeiptr candidate = std::min<GLsizeiptr>(max_texel_buffer_size * 8ULL, TEXTURE_BUFFER_SIZE);
-@@ -90,8 +198,14 @@ RasterizerOpenGL::RasterizerOpenGL(Memory::MemorySystem& memory, Pica::PicaCore&
+@@ -90,8 +253,14 @@ RasterizerOpenGL::RasterizerOpenGL(Memory::MemorySystem& memory, Pica::PicaCore&
        vertex_buffer{driver, GL_ARRAY_BUFFER, VERTEX_BUFFER_SIZE},
        uniform_buffer{driver, GL_UNIFORM_BUFFER, UNIFORM_BUFFER_SIZE},
        index_buffer{driver, GL_ELEMENT_ARRAY_BUFFER, INDEX_BUFFER_SIZE},
@@ -817,7 +874,7 @@ index 4cc7777f3..3f125a10f 100644
  
      // Clipping plane 0 is always enabled for PICA fixed clip plane z <= 0
      state.clip_distance[0] = true;
-@@ -151,12 +265,31 @@ RasterizerOpenGL::RasterizerOpenGL(Memory::MemorySystem& memory, Pica::PicaCore&
+@@ -151,12 +320,33 @@ RasterizerOpenGL::RasterizerOpenGL(Memory::MemorySystem& memory, Pica::PicaCore&
      state.texture_buffer_lut_rg.texture_buffer = texture_buffer_lut_rg.handle;
      state.texture_buffer_lut_rgba.texture_buffer = texture_buffer_lut_rgba.handle;
      state.Apply();
@@ -833,6 +890,8 @@ index 4cc7777f3..3f125a10f 100644
 +    init_lut_2d(TextureUnits::TextureBufferLUT_LF.Enum(), GL_RG32F, 1024, 64);
 +    init_lut_2d(TextureUnits::TextureBufferLUT_RG.Enum(), GL_RG32F, 1024, 64);
 +    init_lut_2d(TextureUnits::TextureBufferLUT_RGBA.Enum(), GL_RGBA32F, 1024, 32);
++    // A new renderer starts with an empty texture.
++    web_lut_cache.Reset();
 +    if (g_web_lut_mode == 2) {
 +        WebCreateLutPool();
 +        glActiveTexture(TextureUnits::TextureBufferLUT_LF.Enum());
@@ -849,7 +908,7 @@ index 4cc7777f3..3f125a10f 100644
  
      // Bind index buffer for hardware shader path
      state.draw.vertex_array = hw_vao.handle;
-@@ -165,9 +298,11 @@ RasterizerOpenGL::RasterizerOpenGL(Memory::MemorySystem& memory, Pica::PicaCore&
+@@ -165,9 +355,11 @@ RasterizerOpenGL::RasterizerOpenGL(Memory::MemorySystem& memory, Pica::PicaCore&
  
      glEnable(GL_BLEND);
  
@@ -861,7 +920,7 @@ index 4cc7777f3..3f125a10f 100644
  }
  
  RasterizerOpenGL::~RasterizerOpenGL() = default;
-@@ -379,6 +514,9 @@ void RasterizerOpenGL::SetupVertexArray(u8* array_ptr, GLintptr buffer_offset,
+@@ -379,6 +571,9 @@ void RasterizerOpenGL::SetupVertexArray(u8* array_ptr, GLintptr buffer_offset,
      state.Apply();
  
      std::array<bool, 16> enable_attributes{};
@@ -871,7 +930,7 @@ index 4cc7777f3..3f125a10f 100644
  
      for (const auto& loader : vertex_attributes.attribute_loaders) {
          if (loader.component_count == 0 || loader.byte_count == 0) {
-@@ -397,8 +535,46 @@ void RasterizerOpenGL::SetupVertexArray(u8* array_ptr, GLintptr buffer_offset,
+@@ -397,8 +592,46 @@ void RasterizerOpenGL::SetupVertexArray(u8* array_ptr, GLintptr buffer_offset,
                      GLint size = vertex_attributes.GetNumElements(attribute_index);
                      GLenum type = MakeAttributeType(vertex_attributes.GetFormat(attribute_index));
                      GLsizei stride = loader.byte_count;
@@ -918,7 +977,7 @@ index 4cc7777f3..3f125a10f 100644
                      enable_attributes[input_reg] = true;
  
                      offset += vertex_attributes.GetStride(attribute_index);
-@@ -418,6 +594,15 @@ void RasterizerOpenGL::SetupVertexArray(u8* array_ptr, GLintptr buffer_offset,
+@@ -418,6 +651,15 @@ void RasterizerOpenGL::SetupVertexArray(u8* array_ptr, GLintptr buffer_offset,
          const u32 data_size = loader.byte_count * vertex_num;
  
          res_cache.FlushRegion(data_addr, data_size);
@@ -934,7 +993,7 @@ index 4cc7777f3..3f125a10f 100644
          std::memcpy(array_ptr, memory.GetPhysicalPointer(data_addr), data_size);
  
          array_ptr += data_size;
-@@ -433,13 +618,31 @@ void RasterizerOpenGL::SetupVertexArray(u8* array_ptr, GLintptr buffer_offset,
+@@ -433,13 +675,31 @@ void RasterizerOpenGL::SetupVertexArray(u8* array_ptr, GLintptr buffer_offset,
              }
              hw_vao_enabled_attributes[i] = enable_attributes[i];
          }
@@ -966,7 +1025,7 @@ index 4cc7777f3..3f125a10f 100644
              }
          }
      }
-@@ -506,20 +709,216 @@ bool RasterizerOpenGL::AccelerateDrawBatchInternal(bool is_indexed) {
+@@ -506,20 +766,216 @@ bool RasterizerOpenGL::AccelerateDrawBatchInternal(bool is_indexed) {
          return false;
      }
  
@@ -1185,7 +1244,7 @@ index 4cc7777f3..3f125a10f 100644
      if (is_indexed) {
          bool index_u16 = regs.pipeline.index_array.format != 0;
          std::size_t index_buffer_size = regs.pipeline.num_vertices * (index_u16 ? 2 : 1);
-@@ -546,6 +945,7 @@ bool RasterizerOpenGL::AccelerateDrawBatchInternal(bool is_indexed) {
+@@ -546,6 +1002,7 @@ bool RasterizerOpenGL::AccelerateDrawBatchInternal(bool is_indexed) {
          glDrawArrays(primitive_mode, 0, regs.pipeline.num_vertices);
      }
      return true;
@@ -1193,7 +1252,7 @@ index 4cc7777f3..3f125a10f 100644
  }
  
  void RasterizerOpenGL::DrawTriangles() {
-@@ -555,8 +955,13 @@ void RasterizerOpenGL::DrawTriangles() {
+@@ -555,8 +1012,13 @@ void RasterizerOpenGL::DrawTriangles() {
  }
  
  bool RasterizerOpenGL::Draw(bool accelerate, bool is_indexed) {
@@ -1207,7 +1266,7 @@ index 4cc7777f3..3f125a10f 100644
  
      SyncDrawState();
  
-@@ -628,6 +1033,12 @@ bool RasterizerOpenGL::Draw(bool accelerate, bool is_indexed) {
+@@ -628,6 +1090,12 @@ bool RasterizerOpenGL::Draw(bool accelerate, bool is_indexed) {
      // Sync and bind the texture surfaces
      SyncTextureUnits(framebuffer);
      state.Apply();
@@ -1220,7 +1279,7 @@ index 4cc7777f3..3f125a10f 100644
  
      // Sync and bind the shader
      curr_shader_manager->UseFragmentShader(regs, user_config);
-@@ -648,11 +1059,12 @@ bool RasterizerOpenGL::Draw(bool accelerate, bool is_indexed) {
+@@ -648,11 +1116,12 @@ bool RasterizerOpenGL::Draw(bool accelerate, bool is_indexed) {
          state.draw.vertex_buffer = vertex_buffer.GetHandle();
          curr_shader_manager->UseTrivialVertexShader();
          curr_shader_manager->UseTrivialGeometryShader();
@@ -1235,7 +1294,7 @@ index 4cc7777f3..3f125a10f 100644
               base_vertex += max_vertices) {
              const std::size_t vertices = std::min(max_vertices, vertex_batch.size() - base_vertex);
              const std::size_t vertex_size = vertices * sizeof(HardwareVertex);
-@@ -666,6 +1078,9 @@ bool RasterizerOpenGL::Draw(bool accelerate, bool is_indexed) {
+@@ -666,6 +1135,9 @@ bool RasterizerOpenGL::Draw(bool accelerate, bool is_indexed) {
          }
      }
  
@@ -1245,11 +1304,53 @@ index 4cc7777f3..3f125a10f 100644
      // Resolve after drawing, slow initial approach to ensure the MSAA and non-MSAA buffers are
      // always in sync
      if (framebuffer->color_id != VideoCore::SurfaceId{}) {
-@@ -930,10 +1345,57 @@ void RasterizerOpenGL::SyncAndUploadLUTsLF() {
+@@ -930,10 +1402,99 @@ void RasterizerOpenGL::SyncAndUploadLUTsLF() {
          return;
      }
  
 +#ifdef __EMSCRIPTEN__
++    if (g_web_lut_mode == 3) {
++        constexpr u32 fog_index = WebLutCache::Fog;
++        if (web_lut_cache.clock == 0) {
++            pica.lighting.lut_dirty = pica.lighting.LutAllDirty;
++            pica.fog.lut_dirty = true;
++        }
++        const auto sync = [&](u32 index, const auto& lut, GLint& lut_offset) {
++            // Fog entries are encoded differently: the seed keeps equal bits apart.
++            const u64 key = Common::ComputeHash64(lut.data(), sizeof(lut)) + (index == fog_index);
++            if (web_lut_cache.Select(index, key)) {
++                std::array<Common::Vec2f, 256> data;
++                for (u32 i = 0; i < lut.size(); i++) {
++                    data[i] = {lut[i].ToFloat(), lut[i].DiffToFloat()};
++                }
++                const u32 slot = web_lut_cache.current[index];
++                glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
++                glActiveTexture(TextureUnits::TextureBufferLUT_LF.Enum());
++                glBindTexture(GL_TEXTURE_2D, texture_buffer_lut_lf.handle);
++                glTexSubImage2D(GL_TEXTURE_2D, 0, (slot % 4) * 256, slot / 4,
++                                static_cast<GLsizei>(lut.size()), 1, GL_RG, GL_FLOAT, data.data());
++                web_lut_uploaded++;
++            } else {
++                web_lut_skipped++;
++            }
++            const GLint offset = static_cast<GLint>(web_lut_cache.current[index] * 256);
++            if (lut_offset != offset) {
++                lut_offset = offset;
++                fs_data_dirty = true;
++            }
++        };
++        for (u32 dirty = pica.lighting.lut_dirty; dirty != 0; dirty &= dirty - 1) {
++            const u32 index = std::countr_zero(dirty);
++            sync(index, pica.lighting.luts[index],
++                 fs_data.lighting_lut_offset[index / 4][index % 4]);
++        }
++        if (pica.fog.lut_dirty) {
++            sync(fog_index, pica.fog.lut, fs_data.fog_lut_offset);
++        }
++        pica.lighting.lut_dirty = 0;
++        pica.fog.lut_dirty = false;
++        return;
++    }
 +    if (g_web_lut_mode == 2) {
 +        constexpr u32 rows = web_lf_rows;
 +        static std::array<Common::Vec2f, 1024 * rows> data{};
@@ -1303,7 +1404,7 @@ index 4cc7777f3..3f125a10f 100644
  
      if (invalidate) {
          pica.lighting.lut_dirty = pica.lighting.LutAllDirty;
-@@ -950,6 +1412,22 @@ void RasterizerOpenGL::SyncAndUploadLUTsLF() {
+@@ -950,6 +1511,22 @@ void RasterizerOpenGL::SyncAndUploadLUTsLF() {
          for (u32 i = 0; i < source_lut.size(); i++) {
              new_data[i] = {source_lut[i].ToFloat(), source_lut[i].DiffToFloat()};
          }
@@ -1326,7 +1427,7 @@ index 4cc7777f3..3f125a10f 100644
          fs_data.lighting_lut_offset[index / 4][index % 4] =
              static_cast<int>((offset + bytes_used) / sizeof(Common::Vec2f));
          fs_data_dirty = true;
-@@ -962,13 +1440,39 @@ void RasterizerOpenGL::SyncAndUploadLUTsLF() {
+@@ -962,13 +1539,39 @@ void RasterizerOpenGL::SyncAndUploadLUTsLF() {
          for (u32 i = 0; i < pica.fog.lut.size(); i++) {
              new_data[i] = {pica.fog.lut[i].ToFloat(), pica.fog.lut[i].DiffToFloat()};
          }
@@ -1359,14 +1460,14 @@ index 4cc7777f3..3f125a10f 100644
 +        glBindTexture(GL_TEXTURE_2D, texture_buffer_lut_lf.handle);
 +        glTexSubImage2D(GL_TEXTURE_2D, 0, 0, y, 1024, rows, GL_RG, GL_FLOAT, buffer);
 +    }
-+    texture_lf_buffer.Unmap(bytes_used);
-+#else
      texture_lf_buffer.Unmap(bytes_used);
++#else
++    texture_lf_buffer.Unmap(bytes_used);
 +#endif
  }
  
  void RasterizerOpenGL::SyncAndUploadLUTs() {
-@@ -982,8 +1486,13 @@ void RasterizerOpenGL::SyncAndUploadLUTs() {
+@@ -982,8 +1585,13 @@ void RasterizerOpenGL::SyncAndUploadLUTs() {
      }
  
      std::size_t bytes_used = 0;
@@ -1380,7 +1481,7 @@ index 4cc7777f3..3f125a10f 100644
  
      if (invalidate) {
          pica.proctex.table_dirty = pica.proctex.TableAllDirty;
-@@ -1041,7 +1550,25 @@ void RasterizerOpenGL::SyncAndUploadLUTs() {
+@@ -1041,7 +1649,25 @@ void RasterizerOpenGL::SyncAndUploadLUTs() {
  
      pica.proctex.table_dirty = 0;
  
@@ -1406,7 +1507,7 @@ index 4cc7777f3..3f125a10f 100644
  }
  
  void RasterizerOpenGL::UploadUniforms(bool accelerate_draw) {
-@@ -1062,18 +1589,31 @@ void RasterizerOpenGL::UploadUniforms(bool accelerate_draw) {
+@@ -1062,18 +1688,31 @@ void RasterizerOpenGL::UploadUniforms(bool accelerate_draw) {
      const auto [uniforms, offset, invalidate] =
          uniform_buffer.Map(uniform_size, uniform_buffer_alignment);
  
@@ -1442,7 +1543,7 @@ index 4cc7777f3..3f125a10f 100644
          fs_data_dirty = false;
          used_bytes += uniform_size_aligned_fs;
      }
-@@ -1082,8 +1622,7 @@ void RasterizerOpenGL::UploadUniforms(bool accelerate_draw) {
+@@ -1082,8 +1721,7 @@ void RasterizerOpenGL::UploadUniforms(bool accelerate_draw) {
          VSPicaUniformData vs_uniforms;
          vs_uniforms.SetFromRegs(pica.vs_setup);
          std::memcpy(uniforms + used_bytes, &vs_uniforms, sizeof(vs_uniforms));
@@ -3302,10 +3403,10 @@ index 5ccfe015a..6519e2e83 100644
  
 diff --git a/src/video_core/renderer_opengl/gl_web_queue.cpp b/src/video_core/renderer_opengl/gl_web_queue.cpp
 new file mode 100644
-index 000000000..b7c63a712
+index 000000000..eaa039322
 --- /dev/null
 +++ b/src/video_core/renderer_opengl/gl_web_queue.cpp
-@@ -0,0 +1,340 @@
+@@ -0,0 +1,341 @@
 +// Copyright Citra Emulator Project / Azahar Emulator Project
 +// Licensed under GPLv2 or any later version
 +// Refer to the license.txt file included.
@@ -3475,7 +3576,8 @@ index 000000000..b7c63a712
 +                   GLenum format, GLenum type, const void* pixels) {
 +    // The lighting/fog tables (tightly packed floats) change between draws all the time: keep a
 +    // copy. Other textures use unpack parameters and are rare; they go out directly.
-+    if (type != GL_FLOAT || (format != GL_RG && format != GL_RGBA) || width != 1024) {
++    if (type != GL_FLOAT || (format != GL_RG && format != GL_RGBA) ||
++        (width != 1024 && height != 1)) {
 +        TexHook::Immediate(target, level, x, y, width, height, format, type, pixels);
 +        return;
 +    }
