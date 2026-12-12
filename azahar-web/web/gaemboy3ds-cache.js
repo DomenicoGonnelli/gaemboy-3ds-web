@@ -418,7 +418,12 @@ export async function cacheRom(file, game, { activeKeys = new Set(), confirmEvic
       return { cached: false, reason: 'quota-unavailable' };
     const free = Math.max(0, usage.quota - usage.usage);
     const plan = planEvictions(groups, game.key, game.size, free, activeKeys, limitBytes);
-    if (!plan.enough) return { cached: false, reason: 'space', freeBytes: free, requiredBytes: game.size + ROM_RESERVE };
+    const spaceInfo = { freeBytes: free, requiredBytes: game.size + ROM_RESERVE };
+    // The size cap is a hard rule; the free-space figure is only an estimate
+    // (Brave/Edge/incognito report fake or tiny quotas), so try the real write.
+    const overLimit = plan.evict.reduce((n, g) => n - g.bytes, groups.reduce((n, g) => n + g.bytes, 0))
+      - (groups.find(g => g.key === game.key)?.bytes || 0) + game.size > limitBytes;
+    if (!plan.enough && overLimit) return { cached: false, reason: 'space', ...spaceInfo };
     if (plan.evict.length && !(await confirmEviction(plan.evict)))
       return { cached: false, reason: 'cancelled' };
     // Replacing an incomplete mirror invalidates its bitmap first; never publish partial bytes.
@@ -428,13 +433,20 @@ export async function cacheRom(file, game, { activeKeys = new Set(), confirmEvic
     }
     // Worker API is supported in WebKit; it publishes both .bin AND .map via
     // createSyncAccessHandle, never createWritable() alone.
+    // A write that really ran out of room leaves no partial mirror behind.
+    const settle = async (result) => {
+      if (result.cached || !/quota|space|nospace/i.test(String(result.reason || '') + String(result.error || ''))) return result;
+      if (dir) await eraseMirror(dir, game.key).catch(() => {});
+      await removeIdbCache(game.key).catch(() => {});
+      return { cached: false, reason: 'space', ...spaceInfo };
+    };
     if (dir && prefersSequentialCache()) {
       const transfer = await transferCopy(file, game, onProgress);
-      if (transfer.supported) return transfer;
+      if (transfer.supported) return settle(transfer);
     }
     if (dir) {
       const incremental = await incrementalCopy(file, game, onProgress);
-      if (incremental.supported) return incremental;
+      if (incremental.supported) return settle(incremental);
     }
     // Chromium can also provide async writable streams, but Safari may expose
     // neither on the page. Check BOTH handles before attempting either one.
@@ -443,14 +455,9 @@ export async function cacheRom(file, game, { activeKeys = new Set(), confirmEvic
     if (!target || typeof target.createWritable !== 'function' ||
         !markerTarget || typeof markerTarget.createWritable !== 'function') {
       if (dir) await eraseMirror(dir, game.key);
-      return copyIdbChunks(file, game, onProgress);
+      return copyIdbChunks(file, game, onProgress).catch(error => ({ cached: false, reason: error?.name || 'write-failed', error })).then(settle);
     }
     // An async writer may use another full-size temporary file internally.
-    const updated = await scanMirrors(dir);
-    const priorSize = updated.find(g => g.key === game.key)?.bytes || 0;
-    const recent = await navigator.storage.estimate();
-    if (recent.quota - recent.usage + priorSize < file.size + ROM_RESERVE)
-      return { cached: false, reason: 'space' };
     await eraseMirror(dir, game.key);
     const asyncTarget = await dir.getFileHandle(`${game.key}.bin`, { create: true });
     const writer = await asyncTarget.createWritable();
@@ -473,7 +480,7 @@ export async function cacheRom(file, game, { activeKeys = new Set(), confirmEvic
     } catch (error) {
       await writer.abort().catch(() => {});
       await eraseMirror(dir, game.key).catch(() => {});
-      return { cached: false, reason: error?.name || 'write-failed', error };
+      return settle({ cached: false, reason: error?.name || 'write-failed', error });
     }
   };
   if (navigator.locks?.request) {
