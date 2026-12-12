@@ -362,7 +362,7 @@ function boot(file, managedCache = false, gameKey = null) {
   $('rom-info').textContent = `${file.name} · ${(file.size / 1048576).toFixed(1)} MB · letto in locale, nessun upload`;
   log(`Avvio ${file.name} (${(file.size / 1048576).toFixed(1)} MB)…`);
   const t0 = performance.now();
-  worker = new Worker('./gaemboy3ds-worker.js?v=16&audio22&pause23', { type: 'module' });
+  worker = new Worker('./gaemboy3ds-worker.js?v=17&audio22&pause23', { type: 'module' });
   $('selection-view').hidden = $('selection-footer').hidden = true;
   $('game-view').hidden = false;
   document.body.classList.add('playing');
@@ -382,6 +382,7 @@ function boot(file, managedCache = false, gameKey = null) {
     resetInput();
     $('touch-controls').disabled = true;
     notice(`Il worker dell'emulatore si è interrotto: ${msg}`, 'bad');
+    addLogButton();
     failRequests(`Worker interrotto: ${msg}`);
   };
   worker.onmessageerror = () => {
@@ -596,6 +597,15 @@ function updateStats() {
 // Watchdog: the stats above are read from shared memory, so they keep updating even when the
 // emulator thread is stuck — a frame counter that stops while "running" means a freeze.
 const watchdog = { frames: -1, since: 0, reported: false, dead: false };
+function addLogButton() {
+  const btn = document.createElement('button');
+  btn.type = 'button';
+  btn.className = 'alt';
+  btn.textContent = 'Scarica log';
+  btn.style.marginLeft = '8px';
+  btn.onclick = downloadLog;
+  $('notice').append(btn);
+}
 function checkFreeze(status, frames, now) {
   if (watchdog.dead) return; // The worker error notice must stay visible.
   if (status !== 2 || frames !== watchdog.frames) {
@@ -612,13 +622,7 @@ function checkFreeze(status, frames, now) {
     watchdog.reported = true;
     log(`[watchdog] nessun frame da ${((now - watchdog.since) / 1000).toFixed(1)} s (fermo a ${frames})`);
     notice(`L'emulazione sembra bloccata (frame fermi a ${frames}).`, 'bad');
-    const btn = document.createElement('button');
-    btn.type = 'button';
-    btn.className = 'alt';
-    btn.textContent = 'Scarica log';
-    btn.style.marginLeft = '8px';
-    btn.onclick = downloadLog;
-    $('notice').append(btn);
+    addLogButton();
   }
 }
 

@@ -105,6 +105,10 @@ function hardenGL() {
     const fn = P[name];
     P[name] = function (...args) { return fn.apply(this, args) ?? empty; };
   }
+  const attached = P.getAttachedShaders;
+  P.getAttachedShaders = function (...args) { return attached.apply(this, args) ?? []; };
+  const uniform = P.getUniform;
+  P.getUniform = function (...args) { return uniform.apply(this, args) ?? 0; };
   const blockName = P.getActiveUniformBlockName;
   if (blockName) P.getActiveUniformBlockName = function (...args) { return blockName.apply(this, args) ?? ''; };
 }
