@@ -1,6 +1,6 @@
 // GAEMBOY 3DS: persistent catalog + a single, disposable OPFS ROM cache.
 // The .bin/.map format intentionally matches gaemboy3ds-worker.js; IDBFS saves are unrelated.
-export const ROM_LIMIT = 3 * 1024 ** 3; // Free public site; Premium limit is explicit and verified.
+export const ROM_LIMIT = 5 * 1024 ** 3; // Free public site; Premium limit is explicit and verified.
 export const ROM_RESERVE = 64 * 1024 ** 2;
 const ROM_BLOCK = 1024 ** 2;
 const COPY_CHUNK = 4 * ROM_BLOCK;

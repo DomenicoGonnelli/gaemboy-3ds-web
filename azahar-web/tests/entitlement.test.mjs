@@ -14,22 +14,22 @@ async function signed(claimOverrides = {}) {
   return { token:`${input}.${b64(sig)}`,jwk:await webcrypto.subtle.exportKey('jwk',keys.publicKey),now };
 }
 test('Free on direct visits, regardless of cached preference',()=>{
-  assert.equal(allowedCacheGb(null,8),3);
-  assert.equal(allowedCacheGb({premium:true,maxGb:8,exp:10},8,11),3);
+  assert.equal(allowedCacheGb(null,8),5);
+  assert.equal(allowedCacheGb({premium:true,maxGb:8,exp:10},8,11),5);
 });
-test('Valid Gaemboy signed 8GB grant enables selecting 5 or 8', async()=>{
+test('Valid Gaemboy signed 8GB grant enables selecting 8 over the free 5', async()=>{
   const {token,jwk,now}=await signed();
   const grant=await verifyGaemboyGrant(token,jwk,now);
-  assert.equal(allowedCacheGb(grant,3,now),3);
+  assert.equal(allowedCacheGb(grant,3,now),5);
   assert.equal(allowedCacheGb(grant,5,now),5);
   assert.equal(allowedCacheGb(grant,8,now),8);
-  assert.equal(allowedCacheGb(grant,99,now),3);
+  assert.equal(allowedCacheGb(grant,99,now),5);
   assert.equal(GIB,1024**3);
 });
 test('Signed grant with maximum 5GB cannot unlock 8GB',async()=>{
   const {token,jwk,now}=await signed({maxGb:5});
   const grant=await verifyGaemboyGrant(token,jwk,now);
-  assert.equal(allowedCacheGb(grant,8,now),3);
+  assert.equal(allowedCacheGb(grant,8,now),5);
   assert.equal(allowedCacheGb(grant,5,now),5);
 });
 test('Unsigned, tampered, wrong audience, expired and long-lived grants fail closed', async()=>{

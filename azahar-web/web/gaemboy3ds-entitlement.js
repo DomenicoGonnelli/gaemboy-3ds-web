@@ -1,8 +1,8 @@
 // Gaemboy 3DS: fail-closed premium entitlement verifier.
 // This module never checks membership through URL flags, localStorage or referrers.
 export const GIB = 1024 ** 3;
-export const FREE_CACHE_GB = 3;
-export const CACHE_TIERS_GB = Object.freeze([3, 5, 8]);
+export const FREE_CACHE_GB = 5;
+export const CACHE_TIERS_GB = Object.freeze([5, 8]);
 export const PREMIUM_AUDIENCE = 'gaemboy-3ds-web';
 export const PREMIUM_ISSUER = 'https://www.gaemboy.com';
 

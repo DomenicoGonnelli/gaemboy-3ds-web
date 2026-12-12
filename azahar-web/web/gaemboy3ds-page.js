@@ -11,8 +11,8 @@ const OFF = {
 import {
   validRom, registerRom, romFingerprint, listCatalog, putCatalogGame, deleteCatalogGame,
   cachedFile, cacheUsage, cacheRom, removeCachedRom, prefersSequentialCache, ROM_LIMIT,
-} from './gaemboy3ds-cache.js?v=08';
-import { allowedCacheGb, verifyGaemboyGrant, GIB } from './gaemboy3ds-entitlement.js?v=1';
+} from './gaemboy3ds-cache.js?v=09';
+import { allowedCacheGb, verifyGaemboyGrant, GIB, FREE_CACHE_GB, CACHE_TIERS_GB } from './gaemboy3ds-entitlement.js?v=2';
 import { GAEMBOY_PREMIUM_PUBLIC_JWK } from './gaemboy3ds-premium-key.js?v=1';
 import { bindTouchControls } from './gaemboy3ds-touch.js?v=26';
 import { ACTIONS, STORAGE_KEY, defaults, normalizeBindings, remap, toMaps, describeCode } from './gaemboy3ds-keymap.js?v=12';
@@ -665,7 +665,7 @@ const interruptedCopy = getCachePreference(CACHE_PENDING_COPY);
 const previousCacheMessage = interruptedCopy
   ? `La copia di «${interruptedCopy}» è stata interrotta. Reimporta la ROM per riprenderla.`
   : getCachePreference(CACHE_LAST_ERROR);
-const libState = { ready: false, used: 0, limit: ROM_LIMIT, status: '', premium: false, maxGb: 3, selectedGb: 3, copying: false, copyingKey: null, copyingName: '', copyProgress: null, cacheMessage: previousCacheMessage };
+const libState = { ready: false, used: 0, limit: ROM_LIMIT, status: '', premium: false, maxGb: FREE_CACHE_GB, selectedGb: FREE_CACHE_GB, copying: false, copyingKey: null, copyingName: '', copyProgress: null, cacheMessage: previousCacheMessage };
 function cacheNotice(message) {
   libState.cacheMessage = message;
   writeCachePreference(CACHE_LAST_ERROR, message);
@@ -701,9 +701,9 @@ async function restorePremiumGrant() {
 function updatePremiumCacheLimit() {
   const active = verifiedGrant?.exp > Date.now() / 1000 ? verifiedGrant : null;
   libState.premium = Boolean(active);
-  libState.maxGb = active?.maxGb || 3;
-  let requested = selectedTierInMemory ?? 3;
-  try { requested = selectedTierInMemory ?? Number(localStorage.getItem(CACHE_PREF) || 3); } catch { /* Private mode */ }
+  libState.maxGb = active?.maxGb || FREE_CACHE_GB;
+  let requested = selectedTierInMemory ?? FREE_CACHE_GB;
+  try { requested = selectedTierInMemory ?? Number(localStorage.getItem(CACHE_PREF) || FREE_CACHE_GB); } catch { /* Private mode */ }
   libState.selectedGb = allowedCacheGb(active, requested);
   libState.limit = libState.selectedGb * GIB;
   return libState.limit;
@@ -711,7 +711,7 @@ function updatePremiumCacheLimit() {
 function choosePremiumCacheGb(value) {
   updatePremiumCacheLimit();
   const requested = Number(value);
-  if (![3, 5, 8].includes(requested) || requested > libState.maxGb) return false;
+  if (!CACHE_TIERS_GB.includes(requested) || requested > libState.maxGb) return false;
   selectedTierInMemory = requested;
   try { localStorage.setItem(CACHE_PREF, String(requested)); } catch { /* Private mode: selection lasts only for this page */ }
   updatePremiumCacheLimit();
