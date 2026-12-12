@@ -354,6 +354,7 @@ function initAudio() {
 }
 
 // ---------------------------------------------------------------- boot
+const SHADER_RESET_KEY = 'gb3-reset-shader-cache';
 function boot(file, managedCache = false, gameKey = null) {
   if (worker) return;
   for (const id of ['demo', 'demo3d']) $(id).disabled = true;
@@ -361,7 +362,7 @@ function boot(file, managedCache = false, gameKey = null) {
   $('rom-info').textContent = `${file.name} · ${(file.size / 1048576).toFixed(1)} MB · letto in locale, nessun upload`;
   log(`Avvio ${file.name} (${(file.size / 1048576).toFixed(1)} MB)…`);
   const t0 = performance.now();
-  worker = new Worker('./gaemboy3ds-worker.js?v=15&audio22&pause23', { type: 'module' });
+  worker = new Worker('./gaemboy3ds-worker.js?v=16&audio22&pause23', { type: 'module' });
   $('selection-view').hidden = $('selection-footer').hidden = true;
   $('game-view').hidden = false;
   document.body.classList.add('playing');
@@ -373,7 +374,8 @@ function boot(file, managedCache = false, gameKey = null) {
   window.scrollTo(0, 0);
   renderLibrary();
   worker.onerror = (e) => {
-    watchdog.reported = true;
+    watchdog.dead = true;
+    localStorage.setItem(SHADER_RESET_KEY, '1');
     const msg = `${e.message || 'errore sconosciuto'} (${e.filename || '?'}:${e.lineno || '?'})`;
     log(`[worker] ${msg}`);
     $('game-status').textContent = 'Errore: apri il Menu per cambiare gioco.';
@@ -398,6 +400,10 @@ function boot(file, managedCache = false, gameKey = null) {
         notice(`Errore nel caricamento del modulo: ${data.message}`, 'bad');
         log(`[errore] ${data.message}`);
         failRequests(data.message);
+        break;
+      case 'context-lost':
+        localStorage.setItem(SHADER_RESET_KEY, '1');
+        notice('La scheda grafica ha interrotto il gioco (contesto WebGL perso). Ricarica la pagina e riavvia il gioco; se succede ancora aggiorna i driver della GPU.', 'bad');
         break;
       case 'warning':
         featureMessage(data.message, true);
@@ -464,11 +470,14 @@ function boot(file, managedCache = false, gameKey = null) {
   }
   // Ask to keep site storage (saves and the local ROM copy) from being evicted under pressure.
   navigator.storage?.persist?.().catch(() => {});
+  const resetShaderCache = localStorage.getItem(SHADER_RESET_KEY) === '1';
+  localStorage.removeItem(SHADER_RESET_KEY);
+  watchdog.dead = false;
   if (offscreen) {
-    worker.postMessage({ type: 'boot', file, extraArgs, managedCache, gameKey, canvas: offscreen }, [offscreen]);
+    worker.postMessage({ type: 'boot', file, extraArgs, managedCache, gameKey, resetShaderCache, canvas: offscreen }, [offscreen]);
   } else {
     if (!extraArgs.includes('--sw')) extraArgs.push('--sw');
-    worker.postMessage({ type: 'boot', file, extraArgs, managedCache, gameKey });
+    worker.postMessage({ type: 'boot', file, extraArgs, managedCache, gameKey, resetShaderCache });
   }
 }
 
@@ -586,8 +595,9 @@ function updateStats() {
 
 // Watchdog: the stats above are read from shared memory, so they keep updating even when the
 // emulator thread is stuck — a frame counter that stops while "running" means a freeze.
-const watchdog = { frames: -1, since: 0, reported: false };
+const watchdog = { frames: -1, since: 0, reported: false, dead: false };
 function checkFreeze(status, frames, now) {
+  if (watchdog.dead) return; // The worker error notice must stay visible.
   if (status !== 2 || frames !== watchdog.frames) {
     if (watchdog.reported && status === 2) {
       log(`[watchdog] l'emulazione è ripartita (frame ${frames})`);

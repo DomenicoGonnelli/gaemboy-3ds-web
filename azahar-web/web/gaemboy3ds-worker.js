@@ -95,6 +95,19 @@ function instrumentGL() {
     };
   }
 }
+// After a failed link or a lost GPU context these return null, and the Emscripten glue reads
+// `.name.length` unchecked: the TypeError would kill the emulation loop.
+function hardenGL() {
+  const P = self.WebGL2RenderingContext && WebGL2RenderingContext.prototype;
+  if (!P) return;
+  const empty = Object.freeze({ name: '', size: 0, type: 0 });
+  for (const name of ['getActiveUniform', 'getActiveAttrib']) {
+    const fn = P[name];
+    P[name] = function (...args) { return fn.apply(this, args) ?? empty; };
+  }
+  const blockName = P.getActiveUniformBlockName;
+  if (blockName) P.getActiveUniformBlockName = function (...args) { return blockName.apply(this, args) ?? ''; };
+}
 function instrumentFileReads() {
   if (!self.FileReaderSync) return;
   const P = FileReaderSync.prototype;
@@ -348,6 +361,7 @@ function instrumentTicks() {
   };
 }
 instrumentGL();
+hardenGL();
 instrumentFileReads();
 let lastPerfFlush = performance.now();
 function flushPerf() {
@@ -698,6 +712,11 @@ self.onmessage = async ({ data }) => {
     } catch (err) {
       logLine(`[gaemboy] copia locale della ROM non disponibile: ${err?.name || ''} ${err?.message || err}`);
     }
+    data.canvas?.addEventListener?.('webglcontextlost', (event) => {
+      event.preventDefault();
+      logLine('[gaemboy] contesto WebGL perso: la GPU si è reimpostata');
+      post('context-lost', {});
+    });
     mod = await createWithMemoryRetry({
       canvas: data.canvas || undefined,
       locateFile: (path, prefix) =>
@@ -717,6 +736,13 @@ self.onmessage = async ({ data }) => {
           if (err) {
             storageError = String(err);
             logLine(`[gaemboy] IDBFS non disponibile: ${err}`);
+          }
+          if (data.resetShaderCache) {
+            // The previous session crashed: do not replay shader programs saved by it.
+            for (const name of ['web-shader-cache-v1.bin', 'web-shader-cache-v1.tmp']) {
+              try { FS.unlink(`${SAVES}/${name}`); } catch { /* not there */ }
+            }
+            logLine('[gaemboy] cache shader azzerata dopo un arresto anomalo');
           }
           if (data.dspPlaceholder !== false) {
             try {
