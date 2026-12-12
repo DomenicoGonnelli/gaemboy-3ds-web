@@ -9,9 +9,9 @@ const OFF = {
   audioWrite: 348, audioRead: 352, audioDropped: 356,
 };
 import {
-  validRom, registerRom, romFingerprint, listCatalog, putCatalogGame, deleteCatalogGame,
+  validRom, registerRom, romFingerprint, trimmedRom, listCatalog, putCatalogGame, deleteCatalogGame,
   cachedFile, cacheUsage, cacheRom, removeCachedRom, prefersSequentialCache, ROM_LIMIT,
-} from './gaemboy3ds-cache.js?v=09';
+} from './gaemboy3ds-cache.js?v=10';
 import { allowedCacheGb, verifyGaemboyGrant, GIB, FREE_CACHE_GB, CACHE_TIERS_GB } from './gaemboy3ds-entitlement.js?v=2';
 import { GAEMBOY_PREMIUM_PUBLIC_JWK } from './gaemboy3ds-premium-key.js?v=1';
 import { bindTouchControls } from './gaemboy3ds-touch.js?v=26';
@@ -354,14 +354,14 @@ function initAudio() {
 }
 
 // ---------------------------------------------------------------- boot
-function boot(file, managedCache = false) {
+function boot(file, managedCache = false, gameKey = null) {
   if (worker) return;
   for (const id of ['demo', 'demo3d']) $(id).disabled = true;
   $('pick').disabled = true;
   $('rom-info').textContent = `${file.name} · ${(file.size / 1048576).toFixed(1)} MB · letto in locale, nessun upload`;
   log(`Avvio ${file.name} (${(file.size / 1048576).toFixed(1)} MB)…`);
   const t0 = performance.now();
-  worker = new Worker('./gaemboy3ds-worker.js?v=14&audio22&pause23', { type: 'module' });
+  worker = new Worker('./gaemboy3ds-worker.js?v=15&audio22&pause23', { type: 'module' });
   $('selection-view').hidden = $('selection-footer').hidden = true;
   $('game-view').hidden = false;
   document.body.classList.add('playing');
@@ -465,10 +465,10 @@ function boot(file, managedCache = false) {
   // Ask to keep site storage (saves and the local ROM copy) from being evicted under pressure.
   navigator.storage?.persist?.().catch(() => {});
   if (offscreen) {
-    worker.postMessage({ type: 'boot', file, extraArgs, managedCache, canvas: offscreen }, [offscreen]);
+    worker.postMessage({ type: 'boot', file, extraArgs, managedCache, gameKey, canvas: offscreen }, [offscreen]);
   } else {
     if (!extraArgs.includes('--sw')) extraArgs.push('--sw');
-    worker.postMessage({ type: 'boot', file, extraArgs, managedCache });
+    worker.postMessage({ type: 'boot', file, extraArgs, managedCache, gameKey });
   }
 }
 
@@ -601,7 +601,14 @@ function checkFreeze(status, frames, now) {
   if (!watchdog.reported && now - watchdog.since > 5000 && !document.hidden) {
     watchdog.reported = true;
     log(`[watchdog] nessun frame da ${((now - watchdog.since) / 1000).toFixed(1)} s (fermo a ${frames})`);
-    notice(`L'emulazione sembra bloccata (frame fermi a ${frames}). Apri Menu → Avanzate per scaricare il log.`, 'bad');
+    notice(`L'emulazione sembra bloccata (frame fermi a ${frames}).`, 'bad');
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'alt';
+    btn.textContent = 'Scarica log';
+    btn.style.marginLeft = '8px';
+    btn.onclick = downloadLog;
+    $('notice').append(btn);
   }
 }
 
@@ -824,7 +831,9 @@ async function launchLibraryGame(key) {
   try {
     await ensureAudio();
     activeGameKey = key;
-    boot(file, true); // Reuse verified cache; never create a second mirror.
+    // Older caches may still hold padded ROMs; the core only needs the real data.
+    file = await trimmedRom(file);
+    boot(file, true, game.key); // Reuse verified cache; never create a second mirror.
     game.lastPlayed = Date.now();
     await putCatalogGame({ key: game.key, name: game.name, size: game.size,
       lastModified: game.lastModified, addedAt: game.addedAt, lastPlayed: game.lastPlayed });
@@ -884,7 +893,7 @@ function queueCache(file, game) {
         const stored = await cachedFile(game);
         if (!stored) throw new Error('La copia non è leggibile dopo la scrittura. Il file originale resta utilizzabile in questa sessione.');
         // Verify real bytes, not just the OPFS .bin size and completion bitmap.
-        if (await romFingerprint(stored) !== game.key) {
+        if (await romFingerprint(stored) !== await romFingerprint(file)) {
           await removeCachedRom(game.key);
           throw new Error('Verifica della copia non riuscita: file locale diverso dalla ROM importata.');
         }
@@ -945,9 +954,12 @@ async function importFiles(files, requestedKey = null) {
   const valid = Array.from(files || []).filter(validRom);
   if (!valid.length) { libStatus('Seleziona una ROM 3DS valida.', true); return; }
   if (requestedKey && valid.length !== 1) { libStatus('Seleziona soltanto la ROM richiesta.', true); return; }
-  for (const file of valid) {
+  for (const picked of valid) {
     try {
-      const id = await romFingerprint(file);
+      // The key stays the fingerprint of the picked file so existing saves keep matching.
+      const id = await romFingerprint(picked);
+      const file = await trimmedRom(picked);
+      if (file !== picked) log(`[cache] ROM ridotta: ${formatSize(picked.size)} → ${formatSize(file.size)} (rimosso il riempimento)`);
       if (requestedKey && requestedKey !== id) {
         libStatus('La ROM selezionata è differente. Importa lo stesso file per mantenere i salvataggi.', true);
         return;

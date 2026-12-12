@@ -54,6 +54,23 @@ export async function romFingerprint(file) {
   return Array.from(hash, x => x.toString(16).padStart(2, '0')).join('');
 }
 
+// Untrimmed .3ds/.cci dumps are padded to the cartridge size (often 4 GB) after the last NCSD
+// partition. Returns a lazy slice without the padding, or the file itself when nothing to trim.
+export async function trimmedRom(file) {
+  if (!file || file.size < 0x200) return file;
+  const head = new DataView(await file.slice(0, 0x200).arrayBuffer());
+  if (head.getUint32(0x100, false) !== 0x4e435344) return file; // "NCSD"
+  const unit = 0x200 * 2 ** head.getUint8(0x18e);
+  let end = 0;
+  for (let i = 0; i < 8; i++) {
+    const offset = head.getUint32(0x120 + i * 8, true);
+    const length = head.getUint32(0x124 + i * 8, true);
+    if (length) end = Math.max(end, (offset + length) * unit);
+  }
+  if (end <= 0x4000 || end >= file.size) return file;
+  return new File([file.slice(0, end)], file.name, { type: file.type, lastModified: file.lastModified });
+}
+
 export function makeMirrorMap(size, block = ROM_BLOCK) {
   const total = Math.ceil(size / block);
   const bytes = new Uint8Array(8 + Math.ceil(total / 32) * 4);
@@ -209,8 +226,9 @@ export async function registerRom(file, knownKey = null) {
   if (!validRom(file)) throw new Error('Seleziona una ROM 3DS valida (.3ds, .cci, .cxi, .app, .3dsx o .elf).');
   const key = knownKey || await romFingerprint(file);
   const existing = await getCatalogGame(key);
+  const { size } = await trimmedRom(file);
   const entry = {
-    key, name: existing?.name || file.name, size: file.size, lastModified: file.lastModified,
+    key, name: existing?.name || file.name, size, lastModified: file.lastModified,
     addedAt: existing?.addedAt || Date.now(), lastPlayed: existing?.lastPlayed || 0,
   };
   await putCatalogGame(entry);
@@ -399,6 +417,7 @@ async function incrementalCopy(file, game, onProgress) {
 }
 
 export async function cacheRom(file, game, { activeKeys = new Set(), confirmEviction = () => false, onProgress = () => {}, limitBytes = ROM_LIMIT } = {}) {
+  file = await trimmedRom(file);
   if (!validRom(file) || file.size !== game.size) throw new Error('File ROM non corrispondente.');
   // Caller may raise the cap only after validating a signed Gaemboy entitlement.
   limitBytes = Number.isFinite(limitBytes) ? Math.max(0, Math.min(8 * 1024 ** 3, limitBytes)) : ROM_LIMIT;

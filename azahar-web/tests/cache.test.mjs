@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { validRom, romFingerprint, makeMirrorMap, mirrorMapComplete, planEvictions, ROM_LIMIT, ROM_RESERVE } from '../web/gaemboy3ds-cache.js';
+import { validRom, romFingerprint, trimmedRom, makeMirrorMap, mirrorMapComplete, planEvictions, ROM_LIMIT, ROM_RESERVE } from '../web/gaemboy3ds-cache.js';
 
 const MiB = 1024 ** 2;
 const GiB = 1024 ** 3;
@@ -72,4 +72,18 @@ test('Premium 8 GiB quota changes eviction limit without affecting free default'
   assert.equal(planEvictions([], 'new', 6 * GiB, 9 * GiB, selected, 8 * GiB).enough, true);
   assert.equal(planEvictions([], 'new', 7 * GiB, 9 * GiB, selected, 8 * GiB).enough, true);
   assert.equal(planEvictions([], 'new', 9 * GiB, 12 * GiB, selected, 8 * GiB).enough, false);
+});
+
+test('trims the padding after the last NCSD partition', async () => {
+  const bytes = new Uint8Array(64 * 1024);
+  bytes.set([0x4e, 0x43, 0x53, 0x44], 0x100);
+  const view = new DataView(bytes.buffer);
+  view.setUint32(0x120, 0x20, true); view.setUint32(0x124, 0x30, true); // ends at 0x50 units
+  view.setUint32(0x128, 0x50, true); view.setUint32(0x12c, 0x10, true); // ends at 0x60 units
+  const padded = new File([bytes], 'game.3ds');
+  const trimmed = await trimmedRom(padded);
+  assert.equal(trimmed.size, 0x60 * 0x200);
+  assert.equal(trimmed.name, 'game.3ds');
+  assert.equal(await trimmedRom(trimmed), trimmed);
+  assert.equal(await trimmedRom(new File([new Uint8Array(4096)], 'x.cxi')).then(f => f.size), 4096);
 });

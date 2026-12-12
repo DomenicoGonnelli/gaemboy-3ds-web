@@ -692,7 +692,7 @@ self.onmessage = async ({ data }) => {
   const file = data.file;
   const romName = file.name.replace(/[^\w.\- ]/g, '_');
   try {
-    gameKey = await fingerprint(file);
+    gameKey = /^[0-9a-f]{64}$/.test(data.gameKey || '') ? data.gameKey : await fingerprint(file);
     try {
       romMirror = data.managedCache ? null : await openRomMirror(file, gameKey);
     } catch (err) {
