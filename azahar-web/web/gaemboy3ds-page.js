@@ -148,6 +148,21 @@ function notice(text, kind = 'info') {
   if (gameMenu.open && kind === 'bad') $('menu-status').textContent = text;
 }
 
+function addSoftwareRecoveryButton() {
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.className = 'alt';
+  button.textContent = 'Riavvia in modalità compatibilità (CPU)';
+  button.style.marginTop = '8px';
+  button.onclick = () => {
+    if (!confirm('Il gioco verrà ricaricato. I progressi non ancora sincronizzati potrebbero andare persi. Continuare?')) return;
+    const url = new URL(location.href);
+    url.searchParams.set('sw', '1');
+    location.assign(url);
+  };
+  $('notice').append(document.createElement('br'), button);
+}
+
 if (useSw) {
   notice(`Renderer software forzato da ?sw: i giochi 3D pesanti girano molto più lenti. Per WebGL2 (GPU, consigliato) apri ${location.origin}${location.pathname}`, 'bad');
 }
@@ -403,8 +418,15 @@ function boot(file, managedCache = false, gameKey = null) {
         failRequests(data.message);
         break;
       case 'context-lost':
+        if (watchdog.dead) break;
         localStorage.setItem(SHADER_RESET_KEY, '1');
-        notice('La scheda grafica ha interrotto il gioco (contesto WebGL perso). Ricarica la pagina e riavvia il gioco; se succede ancora aggiorna i driver della GPU.', 'bad');
+        watchdog.dead = true;
+        $('game-status').textContent = 'Grafica interrotta: riavvia in modalità compatibilità.';
+        $('touch-controls').disabled = true;
+        resetInput();
+        notice('La GPU ha perso il contesto WebGL. I driver non sono necessariamente la causa; prova la modalità compatibilità CPU. I giochi 3D potrebbero essere più lenti.', 'bad');
+        addSoftwareRecoveryButton();
+        addLogButton();
         break;
       case 'warning':
         featureMessage(data.message, true);
